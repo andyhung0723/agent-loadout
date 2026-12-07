@@ -59,7 +59,8 @@ Commands:
   plan       show what apply would change
   apply      reconcile all targets to the manifest
              (both: --only <resource>[@<target>], repeatable; resource is kind:name,
-             a name, kind:* or *; everything else stays pending)
+             a name, kind:* or *; ids with "@" like plugin:x@market work as is, the
+             target follows the last "@"; everything else stays pending)
   import     generate a manifest from the current setup; secrets found in MCP servers,
              hooks and marketplaces become references (--secrets keychain|env|keep,
              default keychain on macOS; --write stores them)
@@ -137,6 +138,10 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const { values, positionals } = parsed;
+  if (values.help) {
+    process.stdout.write(USAGE);
+    return EXIT.ok;
+  }
   const context: Context = {
     manifestPath: followLink(
       expandHome(values.manifest ?? process.env.LOADOUT_MANIFEST ?? DEFAULT_MANIFEST_PATH),

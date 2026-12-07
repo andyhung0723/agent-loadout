@@ -40,6 +40,56 @@ describe('--only selectors', () => {
   });
 });
 
+describe('--only with resource ids that contain @', () => {
+  const PLUGIN = 'plugin:dsc-dev@dsc-project-hub-plugins';
+  const items = [
+    { resource: PLUGIN, target: 'claude' },
+    { resource: PLUGIN, target: 'claude-work' },
+    { resource: 'skill:foo', target: 'claude' },
+    { resource: 'skill:foo', target: 'claude-work' },
+  ];
+  const select = (...selectors: string[]) =>
+    filterOnly(items, selectors).map((item) => `${item.resource} ${item.target}`);
+
+  test('the full id, alone or followed by @target after the last @', () => {
+    assert.deepEqual(select(PLUGIN), [`${PLUGIN} claude`, `${PLUGIN} claude-work`]);
+    assert.deepEqual(select(`${PLUGIN}@claude`), [`${PLUGIN} claude`]);
+  });
+
+  test('the bare name, alone or with @target', () => {
+    assert.deepEqual(select('dsc-dev@dsc-project-hub-plugins'), [
+      `${PLUGIN} claude`,
+      `${PLUGIN} claude-work`,
+    ]);
+    assert.deepEqual(select('dsc-dev@dsc-project-hub-plugins@claude-work'), [
+      `${PLUGIN} claude-work`,
+    ]);
+  });
+
+  test('ordinary selectors behave as before', () => {
+    assert.deepEqual(select('skill:foo@claude'), ['skill:foo claude']);
+    assert.deepEqual(select('foo@claude'), ['skill:foo claude']);
+    assert.deepEqual(select('skill:*@claude'), ['skill:foo claude']);
+    assert.deepEqual(select('*@claude-work'), [`${PLUGIN} claude-work`, 'skill:foo claude-work']);
+    assert.deepEqual(select('skill:*'), ['skill:foo claude', 'skill:foo claude-work']);
+    assert.deepEqual(
+      select('*'),
+      items.map((item) => `${item.resource} ${item.target}`),
+    );
+  });
+
+  test('an unknown target still matches nothing; empty parts are still invalid', () => {
+    assert.throws(
+      () => select('plugin:dsc-dev@nope'),
+      /--only matches nothing: plugin:dsc-dev@nope/,
+    );
+    assert.throws(() => select('skill:foo@nope'), /--only matches nothing: skill:foo@nope/);
+    for (const selector of ['', '@claude', 'skill:foo@', `${PLUGIN}@`]) {
+      assert.throws(() => select(selector), /invalid --only/);
+    }
+  });
+});
+
 describe('plan / apply --only', () => {
   let box: Sandbox;
   const cli = (...args: string[]) =>

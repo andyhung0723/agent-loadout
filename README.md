@@ -125,7 +125,7 @@ loadout secret check github             # exit 0 存在 / 2 不存在；永遠�
 ### `--only` 選擇器
 
 `--only <resource>[@<target>]` 可重複指定（OR 邏輯），適用於 `plan`、`apply` 與 `restore`。
-`<resource>` 可以是 `kind:name`、單純的 name、`kind:*` 或 `*`。**選擇器沒有命中任何東西時會報錯**（exit 64），打錯字不會被當成成功的 no-op。
+`<resource>` 可以是 `kind:name`、單純的 name、`kind:*` 或 `*`。id 本身含 `@` 的資源（例如 `plugin:x@market`）可直接指定，要限定 target 時接在最後一個 `@` 之後（`plugin:x@market@claude`）。**選擇器沒有命中任何東西時會報錯**（exit 64），打錯字不會被當成成功的 no-op。
 
 ### Exit Codes
 
