@@ -1,6 +1,14 @@
 import { cp, mkdir, readFile, rm, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { readOrNull, writeAtomic, type Backup, type Documents } from './documents.ts';
+import {
+  modeOrNull,
+  PRIVATE_FILE_MODE,
+  readOrNull,
+  writeAtomic,
+  type Backup,
+  type Documents,
+} from './documents.ts';
+import { refuseLinks } from './git-exclude.ts';
 import { observe } from './observe.ts';
 import { samePath } from './paths.ts';
 import { treeHash } from './tree.ts';
@@ -16,6 +24,8 @@ export interface Snapshot {
   value?: unknown;
   /** json-item only: position in the array, so a removed item is put back where it was. */
   index?: number;
+  /** file only: its permissions, for when it has to be created again. */
+  mode?: number;
 }
 
 export interface Fingerprints {
@@ -90,7 +100,8 @@ const file: Driver = {
   },
   async put(unit, _recorded, { backup }) {
     await backup.save(unit.file);
-    await writeAtomic(unit.file, String(unit.value));
+    const mode = unit.committed ? undefined : PRIVATE_FILE_MODE;
+    await writeAtomic(unit.file, String(unit.value), mode);
   },
   async remove({ file: target }, _recorded, { backup }) {
     await backup.save(target);
@@ -98,11 +109,13 @@ const file: Driver = {
   },
   async capture({ file: target }) {
     if ((await observe(target)).type !== 'other') return {};
-    return { value: await readFile(target, 'utf8') };
+    const mode = (await modeOrNull(target)) ?? PRIVATE_FILE_MODE;
+    return { value: await readFile(target, 'utf8'), mode };
   },
   async revert({ file: target }, from, to, { backup }) {
     await backup.save(target);
-    if (to.value !== undefined) await writeAtomic(target, String(to.value));
+    if (to.value !== undefined)
+      await writeAtomic(target, String(to.value), to.mode ?? PRIVATE_FILE_MODE);
     else if (from.value !== undefined) await unlink(target);
   },
 };
@@ -224,27 +237,26 @@ const copy: Driver = {
 const line: Driver = {
   /** A line has no other version: present is the wanted line, or the recorded one when orphaned. */
   async inspect({ file: target, pointer }, { desired }) {
-    if (!(await linesOf(target)).includes(pointer[0]!)) return { state: 'missing' };
+    try {
+      if (!(await linesOf(target)).includes(pointer[0]!)) return { state: 'missing' };
+    } catch (error) {
+      return { state: 'other', detail: (error as Error).message };
+    }
     return { state: desired !== undefined ? 'desired' : 'recorded' };
   },
   async put(unit, _recorded, { backup }) {
-    const text = (await readOrNull(unit.file)) ?? '';
-    if (text.split('\n').includes(unit.pointer[0]!)) return;
+    const lines = await linesOf(unit.file);
+    if (lines.includes(unit.pointer[0]!)) return;
+    const text = lines.join('\n');
     await backup.save(unit.file);
     const separator = text === '' || text.endsWith('\n') ? '' : '\n';
     await writeAtomic(unit.file, `${text}${separator}${unit.pointer[0]}\n`);
   },
   async remove({ file: target, pointer }, _recorded, { backup }) {
-    const text = await readOrNull(target);
-    if (text === null) return;
+    const lines = await linesOf(target);
+    if (!lines.includes(pointer[0]!)) return;
     await backup.save(target);
-    await writeAtomic(
-      target,
-      text
-        .split('\n')
-        .filter((entry) => entry !== pointer[0])
-        .join('\n'),
-    );
+    await writeAtomic(target, lines.filter((entry) => entry !== pointer[0]).join('\n'));
   },
   async capture({ file: target, pointer }) {
     return (await linesOf(target)).includes(pointer[0]!) ? { value: pointer[0] } : {};
@@ -257,6 +269,7 @@ const line: Driver = {
 };
 
 async function linesOf(file: string): Promise<string[]> {
+  refuseLinks(file);
   return ((await readOrNull(file)) ?? '').split('\n');
 }
 

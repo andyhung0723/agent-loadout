@@ -3,7 +3,7 @@ import { parse, stringify } from 'yaml';
 import type { AgentSource } from '../agent-render.ts';
 import { importHooks, mcpDefinition, mcpServer, readJson, type Note } from '../import-common.ts';
 import type { Definition } from '../importer.ts';
-import { gitExcludeFile, type Layout } from '../layout.ts';
+import type { Layout } from '../layout.ts';
 import {
   configKey,
   detectClaudeJson,
@@ -57,7 +57,6 @@ function claudeLayout(target: Target): ClaudeLayout {
   // Local: CLAUDE.local.md, settings.local.json, and MCP servers in the profile's .claude.json
   // under projects[<root>] (Claude Code's "local" MCP scope). Without a profile there is no
   // .claude.json to use, so MCP is unsupported there.
-  const gitExclude = gitExcludeFile(target.dir);
   return {
     ...project,
     instructions: at('CLAUDE.local.md'),
@@ -66,7 +65,7 @@ function claudeLayout(target: Target): ClaudeLayout {
       ? { mcp: { file: target.claudeJson, pointer: ['projects', target.dir, 'mcpServers'] } }
       : {}),
     copy: false,
-    ...(gitExclude ? { gitExclude } : {}),
+    untracked: true,
     committed: false,
   };
 }

@@ -1,4 +1,4 @@
-import { scanTarget } from './importer.ts';
+import { scanTarget, withDistinctNames } from './importer.ts';
 import { configKey, isProject, type Kind, type Manifest, type Resource } from './manifest.ts';
 import { collapseHome, expandHome } from './paths.ts';
 import type { SecretResolver } from './secrets.ts';
@@ -35,7 +35,7 @@ export async function findUnmanaged(
   // Project targets aren't scanned yet: a repository's .claude/ is mostly the team's, not ours.
   for (const target of manifest.targets.filter((candidate) => !isProject(candidate))) {
     const scan = await scanTarget(target, home);
-    const present: Resource[] = scan.definitions.map((definition) =>
+    const present: Resource[] = withDistinctNames(scan.definitions).map((definition) =>
       withAbsoluteCommand({ ...definition, to: [target.name] } as Resource, home),
     );
     const units = await desiredUnits({ targets: [target], resources: present }, NO_SECRETS);

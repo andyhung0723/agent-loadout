@@ -64,7 +64,35 @@ loadout apply                # 正式接管；之後改 manifest 或用 toggle �
 | State          | `~/.local/state/agent-loadout/state.json`     | `--state` 或 `LOADOUT_STATE`       |
 | 備份與 journal | `~/.local/state/agent-loadout/backups/<run>/` | 跟著 state 的位置                  |
 
-> **提示**：想先在副本上試，把 `--manifest` 和 `--state` 都指到暫存資料夾即可。
+### 先在隔離環境試
+
+只換 `--manifest` 和 `--state` **不夠**：manifest 裡的 `~/.claude` 仍然是你真的帳號，keychain 也是真的那一個。要連 `HOME` 一起換。下面整段可以直接貼上：
+
+```bash
+SANDBOX="$(mktemp -d)"
+mkdir -p "$SANDBOX/.claude" "$SANDBOX/skills/hello"
+echo '# hello' > "$SANDBOX/skills/hello/SKILL.md"
+cat > "$SANDBOX/loadout.toml" <<'TOML'
+[targets.claude]
+tool = "claude"
+dir = "~/.claude"
+
+[[skill]]
+name = "hello"
+path = "~/skills/hello"
+to = ["claude"]
+TOML
+
+sandbox() {
+  HOME="$SANDBOX" LOADOUT_KEYCHAIN_FILE="$SANDBOX/keychain.json" loadout "$@" \
+    --manifest "$SANDBOX/loadout.toml" --state "$SANDBOX/state/state.json"
+}
+
+sandbox plan     # create skill:hello → claude
+sandbox apply    # 只會寫進 $SANDBOX
+```
+
+`LOADOUT_KEYCHAIN_FILE` 讓 secrets 改存在那個 JSON 檔，不碰系統的 keychain。值在裡面是明碼，只能放假的。
 
 ---
 
@@ -75,7 +103,7 @@ loadout apply                # 正式接管；之後改 manifest 或用 toggle �
 | 指令                                         | 說明                                                     |
 | :------------------------------------------- | :------------------------------------------------------- |
 | `loadout status [--json]`                    | 顯示 resource × target 矩陣（JSON 供 herdr mod 使用）    |
-| `loadout plan`                               | Dry run，列出 apply 會做的變更（有東西被擋下時 exit 2）  |
+| `loadout plan`                               | 只預覽，列出 apply 會做的變更（有東西被擋下時 exit 2）   |
 | `loadout apply`                              | 讓所有 target 對齊 manifest；import 後的第一次只會 adopt |
 | `loadout toggle <resource> <target> on\|off` | 針對單一帳號開關某個資源，只套用這一個資源               |
 | `loadout history`                            | 列出有 journal 的執行紀錄，新的在前                      |
@@ -87,6 +115,8 @@ loadout toggle skill:code-review codex-work off --no-apply   # 只改 manifest�
 loadout apply --only mcp:context7 --only 'hook:*@codex'      # 只套用這些，其餘保持 pending
 loadout restore latest --only mcp:zhtw@codex --dry-run
 ```
+
+`apply`、`toggle`、`release`、`import --write`、`capture`、`adopt`、`restore`、`prune` 都接受 `--dry-run`：只列出會做什麼，檔案和 keychain 都不變。指令不認得的選項和多打的參數會直接報錯（exit 64），什麼都不寫。
 
 ### 接管既有設定 (Bringing Things Under Management)
 
@@ -170,8 +200,13 @@ tool = "claude"            # claude | codex
 dir = "~/.claude-work"
 tags = ["work"]
 
+[targets.codex-work]
+tool = "codex"
+dir = "~/.codex-work"
+tags = ["work"]
+
 [sources]
-toolkit = "~/Workspace/claude/claude-toolkit/skills"
+toolkit = "~/Workspace/my-toolkit/skills"
 
 [[skill]]
 name = "code-review"
@@ -281,7 +316,7 @@ profile = "claude-work"    # 只有 local Claude 需要：MCP servers 存在哪�
 | hook / plugin / marketplace | `.claude/settings.local.json`                 | `.claude/settings.json` | –                | `.codex/hooks.json` · `.codex/config.toml`（不含 marketplace） |
 | mcp                         | profile 的 `.claude.json` → `projects[<dir>]` | `.mcp.json`             | –                | `.codex/config.toml`                                           |
 
-- **local**：只寫留在本機的東西。repository 內的 link 與產生的檔案會加進 `.git/info/exclude`（由 loadout 擁有，移除資源時一併移除），`git status` 保持乾淨。Codex 在 repository 裡沒有個人層，所以只有 skills 適用。
+- **local**：只寫留在本機的東西。repository 內的 link 與產生的檔案會加進 `.git/info/exclude`，`git status` 保持乾淨。`dir` 可以是一般 checkout、worktree、submodule，或 repository 裡的子資料夾。worktree 和主目錄共用同一份排除規則，所以規則只有在兩個條件都成立時才會刪：是 loadout 加的，而且它藏的檔案在每個 checkout 都不在了。例如移除最後一個 hook 後 `settings.local.json` 還在，規則就會留著。`.git` 指到不存在的位置，或那個 repository 沒有登記這個資料夾時（例如用 `--separate-git-dir` 建的），那一項會標成 `unresolved`、不寫入。Codex 在 repository 裡沒有個人層，所以只有 skills 適用。
 - **shared**：寫入會 commit 的檔案，給整個團隊用。Skills、commands 與 instructions 用**複製**（指向你 home 的 link 對其他人來說是斷的），並以內容比對；隊友改過的副本視為衝突。值裡**不能有已解析的 secret**：寫 `$${env:NAME}` 會輸出 `${NAME}`，由 Claude Code 自己展開。`restore` 不會復原複製的檔案，請用 git。
 - **不會意外外洩**：`*` 與 `tool:` 只選 profile。專案 target 只能用名稱或你給它的 tag 選到，新增專案 target 不會把所有 `["*"]` 資源拉進 repository。
 - Codex 要等你信任該專案後才會載入 repository 的 `.codex/` 層。標 `–` 的格子沒有官方文件記載的位置，因此不支援，不做猜測。
@@ -351,7 +386,9 @@ to = ["*"]
 - 任何位置的已知 token 格式（`sk-…`、`ghp_…`、`ctx7sk-…`、JWT…）
 - secret 名稱 key 底下的不透明值、旗標（`--api-key x`、`--token=x`）、`Authorization` / `Bearer` 與 query 參數
 - 同一個值用在多處只會產生一個 reference
-- 沒有其他訊號的長高熵字串只會標 `# ⚠`，不會轉換
+- 一個字串裡有好幾個 secret、混著 `${變數}`、經過網址編碼，或寫在指令、連線字串和標頭裡，都會逐一換掉，其餘文字不變
+- 值本身就是 `$變數`、`$(指令)`、檔案路徑或開關時不算 secret
+- 沒有其他訊號的長高熵字串，以及太短、像一般單字的值，只會標 `# ⚠`，不會轉換。預覽（文字與 `--json`）只顯示 `<hidden: 32 characters>`；`--write` 會保留原值，並列出要你自己檢查的是哪幾筆
 
 | `--secrets`              | Reference                          | `--write` 時另外               |
 | :----------------------- | :--------------------------------- | :----------------------------- |
@@ -359,12 +396,14 @@ to = ["*"]
 | `env`                    | `${env:LOADOUT_<NAME>}`            | 不做事，只列出要 export 的變數 |
 | `keep`                   | 無（保留原值，加 `⚠` 註解）        | –                              |
 
+> **注意**：`--secrets keep` 會把原值照樣印在畫面上、寫進 manifest。只在你確定 manifest 不會給別人看時使用。
+
 ### 手動新增
 
 把 secret pipe 給 `loadout secret set <name>`（沒有 `/` 的名稱會自動加上 `agent-loadout/` 前綴），再把印出的 reference 填進 entry。**它拒絕從終端機讀取**，避免值留在 shell history。`loadout secret check <name>` 讓 agent 確認 reference 能否解析，而不洩漏任何內容。
 
 - Keychain 寫入透過 stdin 傳給 `security -i`，不會出現在命令列，寫完會讀回驗證。
-- `import` 的文字與 `--json` 輸出都不含 secret 值。
+- `import` 與 `capture` 的文字和 `--json` 輸出都不含已轉換的 secret 值（`--secrets keep` 除外）。偵測靠規則，不保證找出每一種寫法，commit manifest 前還是要自己看過一次。
 
 > **建議優先用 keychain**：`${env:…}` 必須在執行 `loadout apply` 的 shell 裡 export，從 herdr mod 觸發 apply 時很容易忘記。
 
@@ -378,6 +417,7 @@ to = ["*"]
 | **精準修改**        | JSON 整個物件重寫，但只改擁有的 key / 項目；`config.toml` 以 table block 為單位編輯，其他地方的註解與格式保持不變                                                                                                                                       |
 | **樂觀寫入**        | 每個要修改的檔案在寫入前重新讀取。若 `plan` 之後被其他程序改過（執行中的 Claude session 會一直存 `.claude.json`），只比對 plan 讀過或要改的 key：沒變就把修改重放到新內容上；有變就跳過該檔案並指出是哪個 key                                           |
 | **備份與復原**      | 每個被覆寫的檔案都先複製到 `backups/<run>/`，保留檔案權限。`apply`、`toggle`、`release`、`restore` 會寫 `journal.json`，記錄每筆的前後值與擁有權                                                                                                        |
+| **檔案權限**        | 新增的個人設定檔和 manifest 只有你能讀（0600），會 commit 的專案檔案用一般權限。既有檔案的權限不會改；如果要寫入 secret 的檔案別人也讀得到，`plan` 和 `apply` 會提醒並附上 `chmod 600` 指令                                                             |
 | **單一寫入者**      | 寫入類指令（`apply`、`toggle`、`release`、`restore`、`adopt`、`capture`、`import --write`、`agent extract --add`）會在 state 旁取得跨程序鎖，herdr mod 與 CLI 不會交錯寫入。鎖被占用時最多等 10 秒，之後 exit 75 並指出持有者；已死程序留下的鎖會被接管 |
 | **Codex hook 信任** | Codex 用陣列 index 記錄 hook 信任（`[hooks.state]`）。loadout 新的 hook group 一律附加在後、改過的就地取代，既有 index 不變；**從不寫入信任狀態**，由 Codex 自己詢問你                                                                                  |
 
@@ -414,7 +454,7 @@ pnpm test         # node --test，執行 test/ 下所有測試
 pnpm typecheck    # tsc（不輸出）
 pnpm format       # prettier --write .
 pnpm smoke:pack   # 打包、用 npm 安裝 tarball，對暫存 HOME 跑一輪
-node bin/loadout.js <command> --manifest <file> --state <file>   # 對 sandbox 執行
+node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，試的時候照「先在隔離環境試」換掉 HOME
 ```
 
 - CI（`.github/workflows/ci.yml`）在 macOS 與 Linux 上跑 typecheck、測試、`smoke:pack` 與 `prettier --check`。

@@ -7,6 +7,8 @@ export interface OwnedUnit extends Locator {
   resource: string;
   target: string;
   fingerprint: string;
+  /** Exclude lines only: loadout wrote the line. A record without it can't tell. */
+  added?: true;
 }
 
 export interface State {

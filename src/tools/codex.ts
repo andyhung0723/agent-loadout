@@ -13,7 +13,7 @@ import {
   type Note,
 } from '../import-common.ts';
 import type { Definition } from '../importer.ts';
-import { gitExcludeFile, type Layout } from '../layout.ts';
+import type { Layout } from '../layout.ts';
 import { configKey, isProject, type McpResource, type Resource, type Target } from '../manifest.ts';
 import { collapseHome } from '../paths.ts';
 import { tomlKey, tomlMultiline, tomlValue } from '../toml-text.ts';
@@ -58,11 +58,10 @@ function codexLayout(target: Target): CodexLayout {
     };
   }
   // Codex has no personal layer inside a repository: only repo skills can stay local.
-  const gitExclude = gitExcludeFile(target.dir);
   return {
     skills: at('.agents', 'skills'),
     copy: false,
-    ...(gitExclude ? { gitExclude } : {}),
+    untracked: true,
     committed: false,
   };
 }

@@ -18,6 +18,12 @@ export function collapseHome(input: string, home = os.homedir()): string {
   return input;
 }
 
+/** A path to paste into a shell: short when that is safe, quoted when it is not. */
+export function shellPath(file: string): string {
+  const short = collapseHome(file);
+  return /^~?[\w/.@%+=:,-]+$/.test(short) ? short : `'${file.replaceAll("'", `'\\''`)}'`;
+}
+
 export async function samePath(a: string, b: string): Promise<boolean> {
   if (path.resolve(a) === path.resolve(b)) return true;
   const [realA, realB] = await Promise.all([realpathOrNull(a), realpathOrNull(b)]);

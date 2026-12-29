@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   chmod,
   copyFile,
@@ -6,6 +7,7 @@ import {
   mkdir,
   readFile,
   rename,
+  rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -13,6 +15,9 @@ import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { removeTomlTable, upsertTomlTable } from './toml-text.ts';
 import { isPlainObject, stableStringify, type Plain } from './values.ts';
+
+/** For files that can hold a resolved secret; an existing file keeps the mode it has. */
+export const PRIVATE_FILE_MODE = 0o600;
 
 type Format = 'json' | 'toml';
 
@@ -74,9 +79,13 @@ export class Documents {
    * Writes every edited file. A file another process changed since it was read is rebased: if
    * none of the values this plan read or edits moved, the edits are replayed onto the new
    * content (a running Claude session bumping `numStartups` doesn't block an apply); otherwise
-   * the file is skipped and the moved key is named.
+   * the file is skipped and the moved key is named. New files are private unless a repository
+   * commits them.
    */
-  async flush(backup: Backup): Promise<Map<string, string>> {
+  async flush(
+    backup: Backup,
+    committedFiles: ReadonlySet<string> = new Set(),
+  ): Promise<Map<string, string>> {
     const failures = new Map<string, string>();
     for (const [file, document] of this.#loaded) {
       if (!document.dirty) continue;
@@ -87,7 +96,7 @@ export class Documents {
             ? this.#render(file, document)
             : rebase(file, document, current);
         await backup.save(file);
-        await writeAtomic(file, text);
+        await writeAtomic(file, text, committedFiles.has(file) ? undefined : PRIVATE_FILE_MODE);
         document.original = text;
         document.text = text;
         document.dirty = false;
@@ -214,13 +223,22 @@ export class Backup {
   }
 }
 
-export async function writeAtomic(file: string, text: string): Promise<void> {
+export async function writeAtomic(file: string, text: string, newFileMode?: number): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.loadout-${process.pid}.tmp`;
-  await writeFile(temp, text);
-  const mode = await modeOrNull(file);
-  if (mode !== null) await chmod(temp, mode);
-  await rename(temp, file);
+  const temp = `${file}.loadout-${randomUUID()}.tmp`;
+  const mode = (await modeOrNull(file)) ?? newFileMode;
+  try {
+    // wx: a file left or planted under this name would keep its own, possibly wider, permissions.
+    await writeFile(temp, text, {
+      flag: 'wx',
+      ...(mode === undefined ? {} : { mode: PRIVATE_FILE_MODE }),
+    });
+    if (mode !== undefined) await chmod(temp, mode);
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
 }
 
 export async function readOrNull(file: string): Promise<string | null> {
@@ -232,7 +250,7 @@ export async function readOrNull(file: string): Promise<string | null> {
   }
 }
 
-async function modeOrNull(file: string): Promise<number | null> {
+export async function modeOrNull(file: string): Promise<number | null> {
   try {
     return (await stat(file)).mode & 0o777;
   } catch {

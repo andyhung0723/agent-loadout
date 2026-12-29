@@ -11,7 +11,15 @@ pnpm test         # node --test, every test file in test/
 pnpm typecheck    # tsc (no emit)
 pnpm format       # prettier --write .
 pnpm smoke:pack   # pack, npm-install the tarball, run it against a scratch HOME
-node bin/loadout.js <command> --manifest <file> --state <file>   # run against a sandbox
+node bin/loadout.js <command>   # run the source; acts on the real profiles unless HOME is replaced
+```
+
+`--manifest` and `--state` alone are not a sandbox: `~` in the manifest is still the real home and
+the keychain is still the login keychain. Replace both, as README's 「先在隔離環境試」 does:
+
+```bash
+HOME="$SANDBOX" LOADOUT_KEYCHAIN_FILE="$SANDBOX/keychain.json" node bin/loadout.js <command> \
+  --manifest "$SANDBOX/loadout.toml" --state "$SANDBOX/state/state.json"
 ```
 
 CI (`.github/workflows/ci.yml`) runs typecheck, tests, `smoke:pack` and `prettier --check` on
@@ -51,6 +59,7 @@ manifest.ts ─▶ units.ts ─▶ planner.ts ─▶ apply.ts
 | `state.ts`                              | Ownership records (state v3) and migrations                               |
 | `secrets.ts`                            | `${env:…}` / `${keychain:…}` resolution; keychain store                   |
 | `secret-scan.ts` / `secret-import.ts`   | Detect secrets by value/context; turn them into references on import      |
+| `shell-words.ts`                        | Where a value in a command line ends, given quotes and escapes            |
 | `importer.ts` / `unmanaged.ts`          | Derive a manifest from targets / list what the manifest doesn't cover     |
 | `toggle.ts` / `adopt.ts` / `agent-*.ts` | Manifest-editing commands                                                 |
 | `capture.ts`                            | Turn a tool-installed hook/MCP/plugin/marketplace into a manifest entry   |
@@ -60,6 +69,9 @@ manifest.ts ─▶ units.ts ─▶ planner.ts ─▶ apply.ts
 | `manifest-edit.ts`                      | Edit a resource's `to` in the file defining it; reparse root + includes   |
 | `only.ts`                               | `--only` selectors shared by `plan`, `apply` and `restore`                |
 | `retention.ts`                          | Prune old runs: outside newest `keep` and older than `max_age_days`       |
+| `git-exclude.ts`                        | Find the `info/exclude` and pattern for a file in any kind of checkout    |
+| `exclude-rules.ts`                      | When a recorded exclude line stays, is left to the user, or goes          |
+| `command-options.ts`                    | Which options and how many arguments each command accepts                 |
 | `cli.ts` / `render.ts`                  | Argument handling, text and `--json` output                               |
 
 Every driver also implements `capture` (the value a unit occupies) and `revert` (turn a captured
@@ -94,8 +106,11 @@ tool-specific logic can't creep back into the core.
    `conflict`. Never delete or overwrite something loadout didn't put there.
 2. **No secrets at rest outside target configs and the backups folder.** State stores SHA-256
    fingerprints for value drivers; plan/status/apply/restore output (text and JSON) never
-   contains resolved values. Journals (`backups/<run>/journal.json`, 0600) hold snapshots, so
-   snapshots must never be attached to printed results.
+   contains resolved values, and values `import` / `capture` only suspect are hidden on screen
+   (`hideSuspected`). Names derived from a value (hook names, keychain names) never carry it.
+   New files that can hold a secret are created 0600, their temp files too. Journals
+   (`backups/<run>/journal.json`, 0600) hold snapshots, so snapshots must never be attached to
+   printed results.
 3. **Surgical edits.** JSON changes only owned keys/items; TOML is edited per table block;
    manifest edits (`toggle`, `release`, `adopt`, `capture`, `agent extract --add`) rewrite one entry or
    append one, in the file that defines it (`manifest.origins`; go through `manifest-edit.ts`)
@@ -114,8 +129,14 @@ tool-specific logic can't creep back into the core.
    `status` reports such skills as `inherited` and `toggle` refuses per-profile "off" for them.
    Never present an inherited cell as "off".
 9. **Project targets never leak.** `*` / `tool:` select profiles only. Local project targets
-   write only files kept out of git (links are added to `.git/info/exclude` as owned `line`
-   units); shared ones copy instead of linking and refuse resolved secrets (`committed` units).
+   write only files kept out of git (added to the repository's `info/exclude` as owned `line`
+   units, found by `git-exclude.ts`; a `.git` pointer the repository does not confirm blocks the
+   unit). Worktrees and hooks share lines, so a line has one record and no owner: it goes only
+   when loadout wrote it (`added`) and none of the files it hides is left in any checkout
+   (`exclude-rules.ts`). Rules are written before the files they hide and removed after them, in
+   `apply` and `restore`.
+   Shared targets copy instead of linking and refuse resolved secrets (`committed` units), also
+   when the secret comes from a profile that writes the same file.
    Paths come from `layoutOf`; a kind with no documented path is unsupported, never guessed.
 
 ## Conventions
@@ -125,6 +146,8 @@ tool-specific logic can't creep back into the core.
   `.claude`, `.claude-work`, `.codex` targets). Never touch the real `~/.claude*` / `~/.codex*`
   from tests; CLI tests run the binary with `HOME` set to the sandbox, and with
   `LOADOUT_KEYCHAIN_FILE` (a JSON file standing in for the login keychain) when they store secrets.
+- A new command or flag needs an entry in `COMMANDS` (`command-options.ts`): options a command does
+  not list are refused, so a misplaced `--dry-run` can never be ignored.
 - Exit codes: 0 ok, 2 blocked (conflict/unresolved), 64 usage, 65 manifest error, 75 locked.
 - `--json` output is consumed by the herdr mod (`herdr-mods/herdr-loadout`); treat its shape
   as an interface: add fields, don't rename or remove them.

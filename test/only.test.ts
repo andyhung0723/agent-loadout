@@ -41,7 +41,7 @@ describe('--only selectors', () => {
 });
 
 describe('--only with resource ids that contain @', () => {
-  const PLUGIN = 'plugin:dsc-dev@dsc-project-hub-plugins';
+  const PLUGIN = 'plugin:demo@sample-hub';
   const items = [
     { resource: PLUGIN, target: 'claude' },
     { resource: PLUGIN, target: 'claude-work' },
@@ -57,13 +57,8 @@ describe('--only with resource ids that contain @', () => {
   });
 
   test('the bare name, alone or with @target', () => {
-    assert.deepEqual(select('dsc-dev@dsc-project-hub-plugins'), [
-      `${PLUGIN} claude`,
-      `${PLUGIN} claude-work`,
-    ]);
-    assert.deepEqual(select('dsc-dev@dsc-project-hub-plugins@claude-work'), [
-      `${PLUGIN} claude-work`,
-    ]);
+    assert.deepEqual(select('demo@sample-hub'), [`${PLUGIN} claude`, `${PLUGIN} claude-work`]);
+    assert.deepEqual(select('demo@sample-hub@claude-work'), [`${PLUGIN} claude-work`]);
   });
 
   test('ordinary selectors behave as before', () => {
@@ -79,10 +74,7 @@ describe('--only with resource ids that contain @', () => {
   });
 
   test('an unknown target still matches nothing; empty parts are still invalid', () => {
-    assert.throws(
-      () => select('plugin:dsc-dev@nope'),
-      /--only matches nothing: plugin:dsc-dev@nope/,
-    );
+    assert.throws(() => select('plugin:demo@nope'), /--only matches nothing: plugin:demo@nope/);
     assert.throws(() => select('skill:foo@nope'), /--only matches nothing: skill:foo@nope/);
     for (const selector of ['', '@claude', 'skill:foo@', `${PLUGIN}@`]) {
       assert.throws(() => select(selector), /invalid --only/);

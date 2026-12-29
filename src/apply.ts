@@ -1,7 +1,10 @@
 import { DRIVERS, type DriverContext, type Snapshot } from './drivers.ts';
 import type { JournalEntry } from './journal.ts';
-import type { Plan, PlanEntry } from './planner.ts';
+import { BLOCKED_ACTIONS, type Plan, type PlanEntry } from './planner.ts';
+import { filesHiddenBy, isOnDisk, isRule, ruleId } from './exclude-rules.ts';
+import { realFile } from './git-exclude.ts';
 import type { State } from './state.ts';
+import type { Locator } from './units.ts';
 
 export interface ApplyResult {
   entry: PlanEntry;
@@ -16,35 +19,86 @@ export async function applyPlan(
   state: State,
   context: DriverContext,
 ): Promise<{ state: State; results: ApplyResult[]; journal: JournalEntry[] }> {
-  const results: ApplyResult[] = [];
   const changes = new Map<string, Change>();
-  for (const entry of plan.entries) {
-    try {
-      const change = await execute(plan, entry, context);
-      if (change) changes.set(entry.key, change);
-      results.push({ entry });
-    } catch (error) {
-      results.push({ entry, error: (error as Error).message });
+  const errors = new Map<string, string>();
+  const run = async (entries: PlanEntry[], obstacle: (entry: PlanEntry) => string | undefined) => {
+    for (const entry of entries) {
+      const blocked = obstacle(entry);
+      if (blocked) {
+        errors.set(entry.key, blocked);
+        continue;
+      }
+      try {
+        const change = await execute(plan, entry, context);
+        if (change) changes.set(entry.key, change);
+      } catch (error) {
+        errors.set(entry.key, (error as Error).message);
+      }
     }
-  }
+  };
 
-  const failedFiles = await context.documents.flush(context.backup);
-  for (const result of results) {
-    const file = fileOf(plan, result.entry.key);
-    const failure = file === undefined ? undefined : failedFiles.get(file);
-    if (failure && !result.error) result.error = failure;
+  // A file is only written once its exclude rule is in place, and only shown to git once it is
+  // gone, so a failure halfway never leaves a personal file in `git status`.
+  const rules = plan.entries.filter((entry) => isRule(locatorOf(plan, entry)));
+  const files = plan.entries.filter((entry) => !rules.includes(entry));
+  const dropped = rules.filter(({ action }) => action === 'remove' || action === 'forget');
+  const needed = rules.filter((entry) => !dropped.includes(entry));
+
+  await run(needed, () => undefined);
+  const missingRules = new Set(
+    needed
+      .filter(({ key, action }) => errors.has(key) || BLOCKED_ACTIONS.has(action))
+      .map((entry) => ruleId(locatorOf(plan, entry))),
+  );
+  await run(files, ({ key, action }) => {
+    const hiddenBy = plan.desired.get(key)?.hiddenBy;
+    const isWritten = action === 'create' || action === 'replace';
+    return isWritten && hiddenBy && missingRules.has(ruleId(hiddenBy))
+      ? 'not written: its git exclude rule could not be added'
+      : undefined;
+  });
+  const failedFiles = await context.documents.flush(
+    context.backup,
+    new Set([...plan.desired.values()].filter((unit) => unit.committed).map((unit) => unit.file)),
+  );
+  for (const entry of files) {
+    const failure = failedFiles.get(locatorOf(plan, entry).file);
+    if (failure && !errors.has(entry.key)) errors.set(entry.key, failure);
   }
+  const stuck = new Set(
+    files
+      .filter(({ key }) => errors.has(key))
+      .map((entry) => realFile(locatorOf(plan, entry).file)),
+  );
+  await run(dropped, (entry) => {
+    const left = filesHiddenBy(locatorOf(plan, entry)).find(
+      (file) => stuck.has(file) || (entry.action === 'remove' && isOnDisk(file)),
+    );
+    return left && `kept, still hides ${left}`;
+  });
+
+  const touched = new Set(
+    files
+      .filter(({ key }) => changes.has(key) && !errors.has(key))
+      .map((entry) => realFile(locatorOf(plan, entry).file)),
+  );
+  /** Restoring a file later has to find its line, even if this run left it alone or failed on it. */
+  const hidesTouched = (entry: PlanEntry) =>
+    rules.includes(entry) &&
+    filesHiddenBy(locatorOf(plan, entry)).some((file) => touched.has(file));
 
   const units = { ...state.units };
   const journal: JournalEntry[] = [];
-  for (const { entry, error } of results) {
-    if (error) continue;
+  for (const entry of plan.entries) {
+    const hasFailed = errors.has(entry.key);
+    if (hasFailed && !hidesTouched(entry)) continue;
     const change = changes.get(entry.key);
     const ownedBefore = units[entry.key] ?? null;
-    recordOwnership(plan, entry, units);
+    if (!hasFailed) recordOwnership(plan, entry, units, change !== undefined);
     const ownedAfter = units[entry.key] ?? null;
-    if (!change && JSON.stringify(ownedBefore) === JSON.stringify(ownedAfter)) continue;
-    const { driver, file, pointer } = plan.desired.get(entry.key) ?? plan.owned[entry.key]!;
+    const isUnchanged = !change && JSON.stringify(ownedBefore) === JSON.stringify(ownedAfter);
+    if (isUnchanged && !hidesTouched(entry)) continue;
+    const { driver, file, pointer } = locatorOf(plan, entry);
     journal.push({
       key: entry.key,
       action: entry.action,
@@ -56,6 +110,10 @@ export async function applyPlan(
       ownedAfter,
     });
   }
+  const results = plan.entries.map((entry) => {
+    const error = errors.get(entry.key);
+    return { entry, ...(error ? { error } : {}) };
+  });
   return { state: { ...state, units }, results, journal };
 }
 
@@ -71,6 +129,7 @@ async function execute(
       const driver = DRIVERS[unit.driver];
       const recorded = plan.owned[entry.key]?.fingerprint;
       const before = await driver.capture(unit, recorded, context);
+      if (isRule(unit) && before.value !== undefined) return undefined;
       await driver.put(unit, recorded, context);
       return { before, after: await driver.capture(unit, unit.fingerprint, context) };
     }
@@ -78,6 +137,7 @@ async function execute(
       const owned = plan.owned[entry.key]!;
       const driver = DRIVERS[owned.driver];
       const before = await driver.capture(owned, owned.fingerprint, context);
+      if (isRule(owned) && before.value === undefined) return undefined;
       await driver.remove(owned, owned.fingerprint, context);
       return { before, after: {} };
     }
@@ -91,14 +151,25 @@ async function execute(
   }
 }
 
-function recordOwnership(plan: Plan, entry: PlanEntry, units: State['units']): void {
+function recordOwnership(
+  plan: Plan,
+  entry: PlanEntry,
+  units: State['units'],
+  changed: boolean,
+): void {
   switch (entry.action) {
     case 'create':
     case 'replace':
     case 'adopt':
     case 'ok': {
-      const { driver, file, pointer, resource, target, fingerprint } = plan.desired.get(entry.key)!;
-      units[entry.key] = { driver, file, pointer, resource, target, fingerprint };
+      const unit = plan.desired.get(entry.key);
+      if (!unit) return;
+      const { driver, file, pointer, resource, target, fingerprint } = unit;
+      const added = isRule(unit) && (changed || units[entry.key]?.added);
+      units[entry.key] = {
+        ...{ driver, file, pointer, resource, target, fingerprint },
+        ...(added ? { added } : {}),
+      };
       return;
     }
     case 'remove':
@@ -112,6 +183,6 @@ function recordOwnership(plan: Plan, entry: PlanEntry, units: State['units']): v
   }
 }
 
-function fileOf(plan: Plan, key: string): string | undefined {
-  return plan.desired.get(key)?.file ?? plan.owned[key]?.file;
+function locatorOf(plan: Plan, { key }: PlanEntry): Locator {
+  return plan.desired.get(key) ?? plan.owned[key]!;
 }

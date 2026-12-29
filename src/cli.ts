@@ -7,7 +7,8 @@ import { applyAdopt, planAdopt } from './adopt.ts';
 import { extractAgent } from './agent-extract.ts';
 import { applyPlan } from './apply.ts';
 import { planCapture } from './capture.ts';
-import { Backup, Documents } from './documents.ts';
+import { describeMisuse } from './command-options.ts';
+import { Backup, Documents, PRIVATE_FILE_MODE } from './documents.ts';
 import { createDefaultResolver, keychainStore, storeSecrets, type StoreResult } from './secrets.ts';
 import { extractSecrets, KEYCHAIN_PREFIX, type ExtractedSecret } from './secret-import.ts';
 import {
@@ -21,14 +22,21 @@ import {
 import { applyRelease, planRelease } from './release.ts';
 import { restoreRun } from './restore.ts';
 import { detectTargets, importFromTargets, renderManifest } from './importer.ts';
-import { DEFAULT_RETENTION, loadManifest, ManifestError, type Manifest } from './manifest.ts';
+import {
+  DEFAULT_RETENTION,
+  loadManifest,
+  ManifestError,
+  resourceId,
+  type Manifest,
+} from './manifest.ts';
 import { planPrune, prune } from './retention.ts';
 import { reparse, writeChange } from './manifest-edit.ts';
+import { hasSuspectedSecret, hideSuspected } from './secret-scan.ts';
 import { filterOnly, OnlyError } from './only.ts';
 import { tomlValue } from './toml-text.ts';
 import { LockError, withLock } from './lock.ts';
 import { scanSharedCodexSkills } from './shared.ts';
-import { toggleInManifest } from './toggle.ts';
+import { planToggle, toggleInManifest } from './toggle.ts';
 import { findUnmanaged } from './unmanaged.ts';
 import { exists } from './observe.ts';
 import {
@@ -38,7 +46,7 @@ import {
   expandHome,
   followLink,
 } from './paths.ts';
-import { BLOCKED_ACTIONS, buildPlan, type Plan } from './planner.ts';
+import { BLOCKED_ACTIONS, buildPlan, type PlanEntry } from './planner.ts';
 import {
   renderApply,
   renderHistory,
@@ -61,9 +69,10 @@ Commands:
              (both: --only <resource>[@<target>], repeatable; resource is kind:name,
              a name, kind:* or *; ids with "@" like plugin:x@market work as is, the
              target follows the last "@"; everything else stays pending)
+             apply --dry-run is the same as plan
   import     generate a manifest from the current setup; secrets found in MCP servers,
              hooks and marketplaces become references (--secrets keychain|env|keep,
-             default keychain on macOS; --write stores them)
+             default keychain on macOS; --write stores them, --write --dry-run doesn't)
   adopt <path> --into <dir>
              move a real skill/command out of a target into a source folder,
              link it back and record it in the manifest (--dry-run to preview)
@@ -79,7 +88,7 @@ Commands:
   secret check <name>   exit 0 if the keychain has it, 2 if not (never prints the value)
   toggle <resource> <target> on|off
              switch a resource for one target: edits "to" in the manifest,
-             then applies just that resource (skip with --no-apply)
+             then applies just that resource (skip with --no-apply; --dry-run to preview)
   release <resource> [<target>...] [--dry-run]
              stop managing it on those targets (default: all) and keep the files:
              drops them from "to" and forgets ownership; nothing is deleted
@@ -113,6 +122,7 @@ export async function main(argv: string[]): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
+      tokens: true,
       options: {
         manifest: { type: 'string' },
         state: { type: 'string' },
@@ -137,10 +147,17 @@ export async function main(argv: string[]): Promise<number> {
     return EXIT.usage;
   }
 
-  const { values, positionals } = parsed;
+  const { values, positionals, tokens } = parsed;
   if (values.help) {
     process.stdout.write(USAGE);
     return EXIT.ok;
+  }
+  const [command, ...args] = positionals;
+  const givenOptions = tokens.flatMap((token) => (token.kind === 'option' ? [token.name] : []));
+  const misuse = describeMisuse(command, args, givenOptions);
+  if (misuse) {
+    process.stderr.write(`${misuse}\n`);
+    return EXIT.usage;
   }
   const context: Context = {
     manifestPath: followLink(
@@ -149,7 +166,7 @@ export async function main(argv: string[]): Promise<number> {
     statePath: expandHome(values.state ?? process.env.LOADOUT_STATE ?? DEFAULT_STATE_PATH),
     json: values.json,
   };
-  const [command] = positionals;
+  const dryRun = values['dry-run'];
 
   try {
     switch (command) {
@@ -158,26 +175,24 @@ export async function main(argv: string[]): Promise<number> {
       case 'plan':
         return await runPlan(context, values.only);
       case 'apply':
-        return await locked(context, 'apply', () => runApply(context, values.only));
+        return dryRun
+          ? await runPlan(context, values.only)
+          : await locked(context, 'apply', () => runApply(context, values.only));
       case 'import': {
         const secrets = secretMode(values.secrets);
         if (!secrets) {
           process.stderr.write('--secrets must be keychain, env or keep\n');
           return EXIT.usage;
         }
-        return values.write
-          ? await locked(context, 'import', () =>
-              runImport(context, { write: true, force: values.force, secrets }),
-            )
-          : await runImport(context, { write: false, force: false, secrets });
+        const options = { write: values.write, force: values.force, dryRun, secrets };
+        return options.write && !dryRun
+          ? await locked(context, 'import', () => runImport(context, options))
+          : await runImport(context, options);
       }
       case 'adopt':
-        return await runAdopt(context, positionals.slice(1), {
-          into: values.into,
-          dryRun: values['dry-run'],
-        });
+        return await runAdopt(context, args, { into: values.into, dryRun });
       case 'agent':
-        return await runAgent(context, positionals.slice(1), {
+        return await runAgent(context, args, {
           out: values.out,
           add: values.add,
           force: values.force,
@@ -188,42 +203,36 @@ export async function main(argv: string[]): Promise<number> {
           process.stderr.write('--secrets must be keychain, env or keep\n');
           return EXIT.usage;
         }
-        const options = { dryRun: values['dry-run'], apply: !values['no-apply'], secrets };
-        return options.dryRun
-          ? await runCapture(context, positionals.slice(1), options)
-          : await locked(context, 'capture', () =>
-              runCapture(context, positionals.slice(1), options),
-            );
+        const options = { dryRun, apply: !values['no-apply'], secrets };
+        return dryRun
+          ? await runCapture(context, args, options)
+          : await locked(context, 'capture', () => runCapture(context, args, options));
       }
       case 'secret':
-        return await runSecret(context, positionals.slice(1));
-      case 'toggle':
-        return await locked(context, 'toggle', () =>
-          runToggle(context, positionals.slice(1), { apply: !values['no-apply'] }),
-        );
+        return await runSecret(context, args);
+      case 'toggle': {
+        const options = { dryRun, apply: !values['no-apply'] };
+        return dryRun
+          ? await runToggle(context, args, options)
+          : await locked(context, 'toggle', () => runToggle(context, args, options));
+      }
       case 'release':
-        return values['dry-run']
-          ? await runRelease(context, positionals.slice(1), { dryRun: true })
-          : await locked(context, 'release', () =>
-              runRelease(context, positionals.slice(1), { dryRun: false }),
-            );
+        return dryRun
+          ? await runRelease(context, args, { dryRun })
+          : await locked(context, 'release', () => runRelease(context, args, { dryRun }));
       case 'prune': {
-        const options = {
-          keep: values.keep,
-          olderThan: values['older-than'],
-          dryRun: values['dry-run'],
-        };
-        return options.dryRun
+        const options = { keep: values.keep, olderThan: values['older-than'], dryRun };
+        return dryRun
           ? await runPrune(context, options)
           : await locked(context, 'prune', () => runPrune(context, options));
       }
       case 'history':
         return await runHistory(context);
       case 'restore':
-        return values['dry-run']
-          ? await runRestore(context, positionals[1], { only: values.only, dryRun: true })
+        return dryRun
+          ? await runRestore(context, args[0], { only: values.only, dryRun })
           : await locked(context, 'restore', () =>
-              runRestore(context, positionals[1], { only: values.only, dryRun: false }),
+              runRestore(context, args[0], { only: values.only, dryRun }),
             );
       case undefined:
       case 'help':
@@ -336,11 +345,15 @@ function newRun(context: Context) {
   return { backupDir, run: path.basename(backupDir), drivers };
 }
 
-async function loadPlanInputs(context: Context, preloaded?: Manifest) {
+async function loadPlanInputs(
+  context: Context,
+  select?: (entries: PlanEntry[]) => PlanEntry[],
+  preloaded?: Manifest,
+) {
   const manifest = preloaded ?? (await loadManifest(context.manifestPath));
   const state = await loadState(context.statePath);
   const { backupDir, run, drivers } = newRun(context);
-  const plan = await buildPlan(manifest, state, drivers);
+  const plan = await buildPlan(manifest, state, drivers, select);
   return { manifest, state, plan, drivers, backupDir, run };
 }
 
@@ -377,21 +390,16 @@ async function runStatus(context: Context, options: { unmanaged: boolean }): Pro
   return EXIT.ok;
 }
 
-/** Narrow a plan to `--only`; other pending changes stay pending for a later run. */
-function scopePlan(plan: Plan, only: string[] | undefined): Plan {
-  return { ...plan, entries: filterOnly(plan.entries, only) };
-}
-
 async function runPlan(context: Context, only?: string[]): Promise<number> {
-  const plan = scopePlan((await loadPlanInputs(context)).plan, only);
+  const { plan } = await loadPlanInputs(context, (entries) => filterOnly(entries, only));
   print(context, { entries: plan.entries, warnings: plan.warnings }, renderPlan(plan));
   return plan.entries.some((entry) => BLOCKED_ACTIONS.has(entry.action)) ? EXIT.blocked : EXIT.ok;
 }
 
 async function runApply(context: Context, only?: string[]): Promise<number> {
-  const inputs = await loadPlanInputs(context);
-  const { state, drivers, backupDir, run } = inputs;
-  const plan = scopePlan(inputs.plan, only);
+  const { state, plan, drivers, backupDir, run } = await loadPlanInputs(context, (entries) =>
+    filterOnly(entries, only),
+  );
   const outcome = await applyPlan(plan, state, drivers);
   await saveState(context.statePath, outcome.state);
   const command = only?.length ? `apply --only ${only.join(' --only ')}` : 'apply';
@@ -412,7 +420,7 @@ type SecretMode = 'keychain' | 'env' | 'keep';
 
 async function runImport(
   context: Context,
-  options: { write: boolean; force: boolean; secrets: SecretMode },
+  options: { write: boolean; force: boolean; dryRun: boolean; secrets: SecretMode },
 ): Promise<number> {
   const home = os.homedir();
   const imported = await importFromTargets(await detectTargets(home), home);
@@ -420,20 +428,35 @@ async function runImport(
     options.secrets === 'keep' ? null : extractSecrets(imported.resources, options.secrets);
   const result = extraction ? { ...imported, resources: extraction.resources } : imported;
   const secrets = extraction?.secrets ?? [];
-  const toml = renderManifest(result, home);
   const publicSecrets = secrets.map(({ scheme, name, resources }) => ({
     reference: `\${${scheme}:${name}}`,
     resources,
   }));
 
-  if (!options.write) {
-    print(context, { ...result, secrets: publicSecrets }, toml.trimEnd());
+  const file = renderManifest(result, home);
+  const keepsValues = options.secrets === 'keep';
+  const suspected = keepsValues ? [] : result.resources.filter(hasSuspectedSecret).map(resourceId);
+
+  const wouldOverwrite = !options.force && (await exists(context.manifestPath));
+  if (!options.write || options.dryRun) {
+    const resources = keepsValues ? result.resources : result.resources.map(hideSuspected);
+    print(
+      context,
+      { ...result, resources, secrets: publicSecrets, suspected },
+      (keepsValues ? file : renderManifest(result, home, 'screen')).trimEnd(),
+    );
     if (!context.json && secrets.length > 0) {
       process.stderr.write(`\n${describeSecrets(secrets, options.secrets, false)}\n`);
     }
+    if (!context.json && suspected.length > 0) {
+      process.stderr.write(`\n${describeSuspected(suspected)}\n`);
+    }
+    if (options.write && wouldOverwrite) {
+      process.stderr.write(`\n${context.manifestPath} already exists; --write needs --force.\n`);
+    }
     return EXIT.ok;
   }
-  if (!options.force && (await exists(context.manifestPath))) {
+  if (wouldOverwrite) {
     process.stderr.write(`Refusing to overwrite ${context.manifestPath} (use --force).\n`);
     return EXIT.usage;
   }
@@ -441,11 +464,12 @@ async function runImport(
   const stored =
     options.secrets === 'keychain' ? await storeSecrets(secrets, keychainStore()) : null;
   await mkdir(path.dirname(context.manifestPath), { recursive: true });
-  await writeFile(context.manifestPath, toml);
+  await writeFile(context.manifestPath, file, { mode: PRIVATE_FILE_MODE });
   process.stdout.write(
     [
       `Wrote ${context.manifestPath} — ${result.resources.length} resources across ${result.targets.length} targets.`,
       ...(secrets.length > 0 ? [describeSecrets(secrets, options.secrets, true, stored)] : []),
+      ...(suspected.length > 0 ? [describeSuspected(suspected)] : []),
       'Next: "loadout plan" should show only "adopt" entries; "loadout apply" records ownership without touching files.',
     ].join('\n') + '\n',
   );
@@ -475,6 +499,15 @@ function describeSecrets(
   ].join('\n');
 }
 
+/** Names the entries only: the point is to not repeat the value. */
+function describeSuspected(entries: string[]): string {
+  const count = entries.length === 1 ? '1 entry' : `${entries.length} entries`;
+  return [
+    `⚠ ${count} may still hold a secret in plain text; --write keeps the value, so check:`,
+    ...entries.map((entry) => `  ${entry}`),
+  ].join('\n');
+}
+
 function print(context: Context, data: unknown, text: string): void {
   process.stdout.write((context.json ? JSON.stringify(data, null, 2) : text) + '\n');
 }
@@ -482,15 +515,18 @@ function print(context: Context, data: unknown, text: string): void {
 async function runToggle(
   context: Context,
   args: string[],
-  options: { apply: boolean },
+  options: { dryRun: boolean; apply: boolean },
 ): Promise<number> {
   const [resource, target, state] = args;
   if (!resource || !target || (state !== 'on' && state !== 'off')) {
-    process.stderr.write(`Usage: loadout toggle <resource> <target> on|off\n`);
+    process.stderr.write(
+      `Usage: loadout toggle <resource> <target> on|off [--dry-run] [--no-apply]\n`,
+    );
     return EXIT.usage;
   }
 
-  const { manifest, result, change } = await toggleInManifest(context.manifestPath, {
+  const edit = options.dryRun ? planToggle : toggleInManifest;
+  const { manifest, result, change } = await edit(context.manifestPath, {
     resource,
     target,
     enabled: state === 'on',
@@ -498,20 +534,29 @@ async function runToggle(
   const summary = result.inheritedFrom
     ? `${result.resource} → ${result.target}: already on (inherited from ${result.inheritedFrom})`
     : result.changed
-      ? `${result.resource} → ${result.target}: ${state}  (to: ${JSON.stringify(result.before)} → ${JSON.stringify(result.after)})`
+      ? `${result.resource} → ${result.target}: ${options.dryRun ? `would be ${state}` : state}  (to: ${JSON.stringify(result.before)} → ${JSON.stringify(result.after)})`
       : `${result.resource} → ${result.target}: already ${state}`;
 
   if (!options.apply || !result.changed) {
-    print(context, { toggle: result }, summary);
+    print(context, { ...(options.dryRun ? { dryRun: true } : {}), toggle: result }, summary);
     return EXIT.ok;
   }
 
-  const inputs = await loadPlanInputs(context, manifest);
-  const scoped = {
-    ...inputs.plan,
-    entries: inputs.plan.entries.filter((entry) => entry.resource === result.resource),
-  };
-  const outcome = await applyPlan(scoped, inputs.state, inputs.drivers);
+  const inputs = await loadPlanInputs(
+    context,
+    (entries) => entries.filter((entry) => entry.resource === result.resource),
+    manifest,
+  );
+  if (options.dryRun) {
+    const { entries, warnings } = inputs.plan;
+    print(
+      context,
+      { dryRun: true, toggle: result, entries, warnings },
+      [summary, renderPlan(inputs.plan)].join('\n'),
+    );
+    return entries.some((entry) => BLOCKED_ACTIONS.has(entry.action)) ? EXIT.blocked : EXIT.ok;
+  }
+  const outcome = await applyPlan(inputs.plan, inputs.state, inputs.drivers);
   await saveState(context.statePath, outcome.state);
   const journaled = await journalRun(
     inputs.backupDir,
@@ -527,11 +572,12 @@ async function runToggle(
     {
       toggle: result,
       results: outcome.results,
-      warnings: scoped.warnings,
+      warnings: inputs.plan.warnings,
       restart: result.target,
       run,
     },
-    [summary, renderApply(outcome.results, scoped.warnings), restart].join('\n') + undoHint(run),
+    [summary, renderApply(outcome.results, inputs.plan.warnings), restart].join('\n') +
+      undoHint(run),
   );
   const hasProblems = outcome.results.some(
     (entry) => entry.error || BLOCKED_ACTIONS.has(entry.entry.action),
@@ -574,12 +620,16 @@ async function runCapture(
         ? `secret ${options.dryRun ? 'would move' : 'moved'} to the keychain: ${reference}`
         : `secret replaced by ${reference}; export it wherever "loadout apply" runs`,
     ),
+    ...(plan.suspected
+      ? ['⚠ the entry may still hold a secret in plain text; the hidden value is kept as it is']
+      : []),
   ].join('\n');
   const publicPlan = {
     resource: plan.resource,
     target: plan.target,
     change: plan.change,
     entry: plan.entry,
+    ...(plan.suspected ? { suspected: true } : {}),
     secrets: references,
   };
 
@@ -608,14 +658,10 @@ async function runCapture(
     print(context, { capture: publicPlan }, details);
     return EXIT.ok;
   }
-  const inputs = await loadPlanInputs(context);
-  const scoped = {
-    ...inputs.plan,
-    entries: inputs.plan.entries.filter(
-      (entry) => entry.resource === plan.resource && entry.target === plan.target,
-    ),
-  };
-  const outcome = await applyPlan(scoped, inputs.state, inputs.drivers);
+  const inputs = await loadPlanInputs(context, (entries) =>
+    entries.filter(({ resource, target }) => resource === plan.resource && target === plan.target),
+  );
+  const outcome = await applyPlan(inputs.plan, inputs.state, inputs.drivers);
   await saveState(context.statePath, outcome.state);
   const journaled = await journalRun(
     inputs.backupDir,
@@ -626,8 +672,8 @@ async function runCapture(
   const run = journaled ? inputs.run : null;
   print(
     context,
-    { capture: publicPlan, results: outcome.results, warnings: scoped.warnings, run },
-    [details, renderApply(outcome.results, scoped.warnings)].join('\n') + undoHint(run),
+    { capture: publicPlan, results: outcome.results, warnings: inputs.plan.warnings, run },
+    [details, renderApply(outcome.results, inputs.plan.warnings)].join('\n') + undoHint(run),
   );
   const hasProblems = outcome.results.some(
     (entry) => entry.error || BLOCKED_ACTIONS.has(entry.entry.action),

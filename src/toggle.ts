@@ -24,11 +24,34 @@ export interface ToggleResult {
   inheritedFrom?: string;
 }
 
+interface ToggleRequest {
+  resource: string;
+  target: string;
+  enabled: boolean;
+}
+
+interface TogglePlan {
+  /** The manifest as it reads after the edit. */
+  manifest: Manifest;
+  result: ToggleResult;
+  change?: ManifestChange;
+}
+
 export async function toggleInManifest(
   file: string,
-  request: { resource: string; target: string; enabled: boolean },
+  request: ToggleRequest,
   home?: string,
-): Promise<{ manifest: Manifest; result: ToggleResult; change?: ManifestChange }> {
+): Promise<TogglePlan> {
+  const plan = await planToggle(file, request, home);
+  if (plan.change) await writeChange(plan.change);
+  return plan;
+}
+
+export async function planToggle(
+  file: string,
+  request: ToggleRequest,
+  home?: string,
+): Promise<TogglePlan> {
   const manifest = await loadManifest(file, home);
   const resource = findResource(manifest, request.resource);
   const target = findTarget(manifest, request.target);
@@ -79,7 +102,6 @@ export async function toggleInManifest(
       `internal: rewritten manifest does not reflect the toggle for ${result.resource}`,
     );
   }
-  await writeChange(edit.change);
   return { manifest: edit.manifest, result, change: edit.change };
 }
 

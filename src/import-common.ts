@@ -6,6 +6,7 @@ import { readOrNull } from './documents.ts';
 import type { Definition } from './importer.ts';
 import type { HookSpec, Kind, McpServer, Overrides } from './manifest.ts';
 import { collapseHome } from './paths.ts';
+import { findSecretsIn, replaceSpans } from './secret-scan.ts';
 import { isPlainObject, stableStringify, withoutUndefined, type Plain } from './values.ts';
 
 /** Records something found in a target that loadout can't import as it is. */
@@ -67,10 +68,21 @@ function hookSpecOf(group: unknown, home: string): HookSpec | null {
   });
 }
 
+const HIDDEN = '\u0000';
+
+/** Named after what it runs. Names are printed and stored as they are, so no secret may get in. */
 function hookName(command: string): string {
-  const tokens = command.split(/\s+/).map((token) => token.replace(/^['"]|['"]$/g, ''));
-  const script = tokens.find((token) => token.includes('/')) ?? tokens[0] ?? 'hook';
-  return path.basename(script).replace(/\.[^.]+$/, '') || 'hook';
+  const secrets = new Set(findSecretsIn(command).map(({ value }) => value));
+  const words = replaceSpans(command, findSecretsIn(command, {}, secrets), () => HIDDEN)
+    .split(/\s+/)
+    .map((word) => word.replace(/^['"]|['"]$/g, ''))
+    .filter((word) => !word.includes(HIDDEN) && !/^\w+=/.test(word));
+  const script =
+    words.find((word) => word.includes('/')) ??
+    words.find((word) => !word.startsWith('-')) ??
+    'hook';
+  const file = script.includes('://') ? script.replace(/[?#].*$/s, '') : script;
+  return path.basename(file).replace(/\.[^.]+$/, '') || 'hook';
 }
 
 export function mcpServer(raw: Plain, home: string): McpServer {

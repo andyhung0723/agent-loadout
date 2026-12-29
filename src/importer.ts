@@ -13,7 +13,7 @@ import {
 } from './manifest.ts';
 import { observe } from './observe.ts';
 import { collapseHome } from './paths.ts';
-import { scanResource } from './secret-scan.ts';
+import { hideSuspected, scanResource } from './secret-scan.ts';
 import { compressSelectors } from './selector.ts';
 import { tomlKey, tomlValue } from './toml-text.ts';
 import { adapterOf, layoutOf } from './tools/index.ts';
@@ -158,6 +158,23 @@ export async function scanTarget(
   return { definitions, unmanaged };
 }
 
+/** Within one target: hooks named after the same program are told apart by a number. */
+export function withDistinctNames(definitions: Definition[]): Definition[] {
+  const taken = new Set(definitions.map(({ kind, name }) => `${kind}:${name}`));
+  const seen = new Set<string>();
+  return definitions.map((definition) => {
+    const { kind, name } = definition;
+    if (!seen.has(`${kind}:${name}`)) {
+      seen.add(`${kind}:${name}`);
+      return definition;
+    }
+    let n = 2;
+    while (taken.has(`${kind}:${name}-${n}`)) n++;
+    taken.add(`${kind}:${name}-${n}`);
+    return { ...definition, name: `${name}-${n}` };
+  });
+}
+
 function disambiguateNames(items: { resource: Resource; targets: Target[] }[]): Resource[] {
   const count = new Map<string, number>();
   for (const { resource } of items) {
@@ -165,7 +182,7 @@ function disambiguateNames(items: { resource: Resource; targets: Target[] }[]): 
     count.set(id, (count.get(id) ?? 0) + 1);
   }
 
-  const taken = new Set<string>();
+  const taken = new Set(count.keys());
   return items.map(({ resource, targets }) => {
     if (count.get(resourceId(resource)) === 1) return resource;
     const tools = new Set(targets.map((target) => target.tool));
@@ -200,7 +217,14 @@ async function scanDir(dir: string): Promise<{ name: string; path: string; sourc
   );
 }
 
-export function renderManifest(result: ImportResult, home: string): string {
+/** `screen` hides values that may be secrets; `file` has to keep them or the config would break. */
+export type RenderFor = 'file' | 'screen';
+
+export function renderManifest(
+  result: ImportResult,
+  home: string,
+  renderFor: RenderFor = 'file',
+): string {
   const show = (p: string) => JSON.stringify(collapseHome(p, home));
   const aliases = assignSourceAliases(result.resources, home);
   const lines: string[] = [
@@ -229,7 +253,7 @@ export function renderManifest(result: ImportResult, home: string): string {
   for (const resource of result.resources) {
     if (resource.kind !== previousKind) lines.push(`# ── ${resource.kind} ──`, '');
     previousKind = resource.kind;
-    lines.push(...renderResource(resource, aliases, show), '');
+    lines.push(...renderResource(resource, aliases, show, renderFor), '');
   }
 
   if (result.unmanaged.length > 0) {
@@ -242,22 +266,32 @@ export function renderManifest(result: ImportResult, home: string): string {
 }
 
 /** One `[[kind]]` entry as `import` writes it (paths spelled out, no source aliases). */
-export function renderEntry(resource: Resource, home: string): string {
+export function renderEntry(resource: Resource, home: string, renderFor: RenderFor): string {
   const show = (p: string) => JSON.stringify(collapseHome(p, home));
-  return renderResource(resource, new Map(), show).join('\n');
+  return renderResource(resource, new Map(), show, renderFor).join('\n');
 }
 
 function renderResource(
   resource: Resource,
   aliases: Map<string, string>,
   show: (p: string) => string,
+  renderFor: RenderFor,
+): string[] {
+  const shown = renderFor === 'screen' ? hideSuspected(resource) : resource;
+  const fields = renderFields(shown, aliases, show);
+  if (scanResource(resource).length === 0) return fields;
+  return [
+    '# ⚠ may contain a secret (not converted) — use "${keychain:service}" / "${env:NAME}" if it is one',
+    ...fields,
+  ];
+}
+
+function renderFields(
+  resource: Resource,
+  aliases: Map<string, string>,
+  show: (p: string) => string,
 ): string[] {
   const head = [
-    ...(looksSecret(resource)
-      ? [
-          '# ⚠ may contain a secret (not converted) — use "${keychain:service}" / "${env:NAME}" if it is one',
-        ]
-      : []),
     `[[${resource.kind}]]`,
     `name = ${tomlValue(resource.name)}`,
     ...(resource.key ? [`key = ${tomlValue(resource.key)}`] : []),
@@ -306,10 +340,6 @@ function renderResource(
     case 'marketplace':
       return [...head, ...entries(resource.config), to];
   }
-}
-
-function looksSecret(resource: Resource): boolean {
-  return scanResource(resource).length > 0;
 }
 
 function aliasFor(

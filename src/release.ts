@@ -1,3 +1,5 @@
+import { filesHiddenBy, isRule, managedFiles } from './exclude-rules.ts';
+import { realFile } from './git-exclude.ts';
 import type { JournalEntry, ManifestChange } from './journal.ts';
 import { loadManifest, ManifestError, resourceId } from './manifest.ts';
 import { planToEdit, writeChange } from './manifest-edit.ts';
@@ -60,8 +62,24 @@ export async function planRelease(
     throw new Error(`internal: rewritten manifest still selects a released target of ${id}`);
   }
 
+  const isReleased = (unit: OwnedUnit) =>
+    !isRule(unit) && unit.resource === id && targets.includes(unit.target);
+  const files = new Set(
+    Object.values(state.units)
+      .filter(isReleased)
+      .map((unit) => realFile(unit.file)),
+  );
+  const stillManaged = managedFiles(
+    Object.fromEntries(Object.entries(state.units).filter(([, unit]) => !isReleased(unit))),
+  );
+  /** The line stays in place either way; its record goes with the last managed file it hides. */
+  const isReleasedRule = (unit: OwnedUnit) => {
+    if (!isRule(unit)) return false;
+    const hidden = filesHiddenBy(unit);
+    return hidden.some((file) => files.has(file)) && !hidden.some((file) => stillManaged.has(file));
+  };
   const released = Object.entries(state.units)
-    .filter(([, unit]) => unit.resource === id && targets.includes(unit.target))
+    .filter(([, unit]) => isReleased(unit) || isReleasedRule(unit))
     .map(([key, unit]) => ({ key, unit, location: describeLocation(unit) }));
 
   return {

@@ -1,5 +1,12 @@
 import type { Resource } from './manifest.ts';
-import { mapResourceStrings, scanResource } from './secret-scan.ts';
+import {
+  findSecretsIn,
+  mapResourceStrings,
+  replaceSpans,
+  scanResource,
+  type Context,
+  type Finding,
+} from './secret-scan.ts';
 import type { SecretScheme } from './secrets.ts';
 
 export const KEYCHAIN_PREFIX = 'agent-loadout/';
@@ -26,31 +33,41 @@ export function extractSecrets(resources: Resource[], scheme: SecretScheme): Sec
   const taken = new Set<string>();
 
   const rewritten = resources.map((resource) => {
-    const findings = scanResource(resource).filter((finding) => finding.confidence !== 'suspected');
-    if (findings.length === 0) return resource;
+    const scanned = scanResource(resource);
+    const known = new Set(scanned.filter(isConfident).map(({ value }) => value));
+    if (known.size === 0) return resource;
+
+    const findings: Finding[] = [];
+    const find = (text: string, context: Context) =>
+      findSecretsIn(text, context, known).filter(isConfident);
+    mapResourceStrings(resource, (text, context) => {
+      findings.push(...find(text, context));
+      return text;
+    });
 
     const fresh = findings.filter((finding) => !byValue.has(finding.value));
     const distinct = new Set(fresh.map((finding) => finding.value)).size;
     fresh.forEach((finding, index) => {
       if (byValue.has(finding.value)) return;
-      const qualifier = distinct > 1 ? (finding.hint ?? String(index + 1)) : undefined;
+      const isSafe = (hint: string) => !scanned.some(({ value }) => hint.includes(value));
+      const label = finding.hint && isSafe(finding.hint) ? finding.hint : String(index + 1);
+      const qualifier = distinct > 1 ? label : undefined;
       const base = referenceName(scheme, resource.name, qualifier);
       let name = base;
       for (let n = 2; taken.has(name); n++) name = `${base}${scheme === 'env' ? '_' : '-'}${n}`;
       taken.add(name);
       byValue.set(finding.value, { scheme, name, value: finding.value, resources: [] });
     });
-
-    const replacements = [...new Set(findings.map((finding) => finding.value))]
-      .map((value) => byValue.get(value)!)
-      .sort((a, b) => b.value.length - a.value.length);
-    for (const secret of replacements) {
-      if (!secret.resources.includes(resource.name)) secret.resources.push(resource.name);
+    for (const { value } of findings) {
+      const { resources: users } = byValue.get(value)!;
+      if (!users.includes(resource.name)) users.push(resource.name);
     }
-    return mapResourceStrings(resource, (text) =>
-      replacements.reduce(
-        (current, secret) => current.replaceAll(secret.value, `\${${scheme}:${secret.name}}`),
+
+    return mapResourceStrings(resource, (text, context) =>
+      replaceSpans(
         text,
+        find(text, context),
+        ({ value }) => `\${${scheme}:${byValue.get(value)!.name}}`,
       ),
     );
   });
@@ -58,9 +75,15 @@ export function extractSecrets(resources: Resource[], scheme: SecretScheme): Sec
   return { resources: rewritten, secrets: [...byValue.values()] };
 }
 
+function isConfident(finding: Finding): boolean {
+  return finding.confidence !== 'suspected';
+}
+
 function referenceName(scheme: SecretScheme, resource: string, qualifier?: string): string {
   if (scheme === 'keychain') {
-    return `${KEYCHAIN_PREFIX}${resource}${qualifier ? `/${slug(qualifier).toLowerCase()}` : ''}`;
+    // A reference can hold neither spaces nor braces.
+    const readable = resource.replace(/[\s{}]+/g, '-');
+    return `${KEYCHAIN_PREFIX}${readable}${qualifier ? `/${slug(qualifier).toLowerCase()}` : ''}`;
   }
   const parts = ['LOADOUT', resource, ...(qualifier ? [qualifier] : [])];
   return parts.map((part) => slug(part).toUpperCase()).join('_');

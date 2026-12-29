@@ -9,6 +9,7 @@ import {
   type Resource,
   type Target,
 } from './manifest.ts';
+import { exclusionFor, realFile } from './git-exclude.ts';
 import { exists } from './observe.ts';
 import { selectTargets } from './selector.ts';
 import type { Layout } from './layout.ts';
@@ -34,6 +35,12 @@ export interface Unit extends Locator {
   fingerprint: string;
   problem?: string;
   observe?: boolean;
+  /** Its file is committed to a repository: resolved secrets must not go in. */
+  committed?: boolean;
+  /** The value has a secret resolved into it. */
+  holdsSecret?: boolean;
+  /** The exclude line that keeps its file out of `git status`. */
+  hiddenBy?: Locator;
 }
 
 export { supports } from './tools/index.ts';
@@ -44,19 +51,11 @@ export function unitKey(locator: Locator, resource: string): string {
   return locator.driver === 'json-item' ? `${withPointer}@${resource}` : withPointer;
 }
 
-/** Units several resources may need identically (one exclude line), owned by the first. */
-const SHAREABLE_DRIVERS: ReadonlySet<DriverName> = new Set(['line']);
-
 export function describeLocation(locator: Locator): string {
   return locator.pointer.length ? `${locator.file} ${locator.pointer.join('.')}` : locator.file;
 }
 
 const VALUE_DRIVERS: ReadonlySet<DriverName> = new Set(['json-key', 'json-item', 'toml-table']);
-
-interface RawUnit extends Unit {
-  /** Its file is committed to a repository: resolved secrets must not go in. */
-  committed?: boolean;
-}
 
 export async function desiredUnits(manifest: Manifest, secrets: SecretResolver): Promise<Unit[]> {
   const byKey = new Map<string, Unit>();
@@ -68,9 +67,6 @@ export async function desiredUnits(manifest: Manifest, secrets: SecretResolver):
       for (const raw of await unitsFor(resource, target)) {
         const unit = await resolveSecrets(raw, secrets);
         const clash = byKey.get(unit.key);
-        if (clash && SHAREABLE_DRIVERS.has(unit.driver) && clash.fingerprint === unit.fingerprint) {
-          continue;
-        }
         if (clash) {
           throw new ManifestError(
             `${unit.resource} and ${clash.resource} both claim ${describeLocation(unit)} on ${target.name}`,
@@ -80,35 +76,46 @@ export async function desiredUnits(manifest: Manifest, secrets: SecretResolver):
       }
     }
   }
-  return [...byKey.values()];
+  return withoutSharedSecrets([...byKey.values()]);
 }
 
-async function resolveSecrets(raw: RawUnit, secrets: SecretResolver): Promise<Unit> {
-  const { committed, ...unit } = raw;
+const COMMITTED_SECRET =
+  'secrets would be written into a committed file; use "$${env:NAME}" so the tool expands ${NAME} itself';
+
+/** A profile and a shared project can meet in one file; what the team commits decides for it. */
+function withoutSharedSecrets(units: Unit[]): Unit[] {
+  const committed = new Set(
+    units.filter((unit) => unit.committed).map((unit) => realFile(unit.file)),
+  );
+  return units.map((unit) =>
+    unit.holdsSecret && committed.has(realFile(unit.file))
+      ? { ...unit, problem: COMMITTED_SECRET }
+      : unit,
+  );
+}
+
+async function resolveSecrets(unit: Unit, secrets: SecretResolver): Promise<Unit> {
   if (!VALUE_DRIVERS.has(unit.driver) || unit.problem) return unit;
-  if (committed && findRefs(unit.value).length > 0) {
-    return {
-      ...unit,
-      problem:
-        'secrets would be written into a committed file; use "$${env:NAME}" so the tool expands ${NAME} itself',
-    };
+  const holdsSecret = findRefs(unit.value).length > 0;
+  if (unit.committed && holdsSecret) {
+    return { ...unit, problem: COMMITTED_SECRET };
   }
   const { value, missing } = await interpolate(unit.value, secrets);
   if (missing.length > 0) {
     return { ...unit, problem: `unresolved secret ${missing.map(describeRef).join(', ')}` };
   }
-  return { ...unit, value, fingerprint: fingerprintOf(value) };
+  return {
+    ...unit,
+    value,
+    fingerprint: fingerprintOf(value),
+    ...(holdsSecret ? { holdsSecret } : {}),
+  };
 }
 
-async function unitsFor(resource: Resource, target: Target): Promise<RawUnit[]> {
+async function unitsFor(resource: Resource, target: Target): Promise<Unit[]> {
   const id = resourceId(resource);
   const layout = layoutOf(target);
-  const make = (
-    locator: Locator,
-    value: unknown,
-    fingerprint: string,
-    problem?: string,
-  ): RawUnit => ({
+  const make = (locator: Locator, value: unknown, fingerprint: string, problem?: string): Unit => ({
     ...locator,
     key: unitKey(locator, id),
     resource: id,
@@ -121,16 +128,19 @@ async function unitsFor(resource: Resource, target: Target): Promise<RawUnit[]> 
   });
   const valueUnit = (locator: Locator, value: unknown) =>
     make(locator, value, fingerprintOf(value));
-  /** Keeps a file loadout puts in a repository out of `git status`. */
-  const excluded = (file: string, units: RawUnit[]): RawUnit[] => {
-    const relative = path.relative(target.dir, file);
-    if (!layout.gitExclude || relative.startsWith('..') || path.isAbsolute(relative)) return units;
-    const line = '/' + path.relative(target.dir, file).split(path.sep).join('/');
-    return [
-      ...units,
-      make({ driver: 'line', file: layout.gitExclude, pointer: [line] }, line, sha256(line)),
-    ];
-  };
+  /** Keeps files loadout puts in a repository out of `git status`. */
+  const excluded = (units: Unit[]): Unit[] =>
+    units.map((unit) => {
+      const relative = path.relative(target.dir, unit.file);
+      if (!layout.untracked || relative.startsWith('..') || path.isAbsolute(relative)) return unit;
+      try {
+        const rule = exclusionFor(unit.file);
+        if (!rule || unit.observe) return unit;
+        return { ...unit, hiddenBy: { driver: 'line', file: rule.file, pointer: [rule.line] } };
+      } catch (error) {
+        return { ...unit, problem: (error as Error).message };
+      }
+    });
 
   switch (resource.kind) {
     case 'instructions':
@@ -144,7 +154,7 @@ async function unitsFor(resource: Resource, target: Target): Promise<RawUnit[]> 
         const hash = await treeHash(resource.source, { follow: true });
         return [make({ driver: 'copy', file: dest, pointer: [] }, resource.source, hash)];
       }
-      return excluded(dest, [
+      return excluded([
         make({ driver: 'link', file: dest, pointer: [] }, resource.source, resource.source),
       ]);
     }
@@ -161,7 +171,7 @@ async function unitsFor(resource: Resource, target: Target): Promise<RawUnit[]> 
           configKey(resource),
           target.tool,
         );
-        return excluded(locator.file, [make(locator, content, sha256(content))]);
+        return excluded([make(locator, content, sha256(content))]);
       } catch (error) {
         const problem =
           (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -175,11 +185,7 @@ async function unitsFor(resource: Resource, target: Target): Promise<RawUnit[]> 
     case 'plugin':
     case 'marketplace': {
       const placements = adapterOf(target.tool).place(resource.kind, resource, target);
-      const units = placements.map(({ locator, value }) => valueUnit(locator, value));
-      return [...new Set(placements.map(({ locator }) => locator.file))].reduce(
-        (all, file) => excluded(file, all),
-        units,
-      );
+      return excluded(placements.map(({ locator, value }) => valueUnit(locator, value)));
     }
   }
 }

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { ManifestChange } from './journal.ts';
-import { renderEntry, scanTarget } from './importer.ts';
+import { renderEntry, scanTarget, withDistinctNames } from './importer.ts';
 import { planToEdit, reparse } from './manifest-edit.ts';
 import {
   configKey,
@@ -12,6 +12,7 @@ import {
   type Resource,
 } from './manifest.ts';
 import { extractSecrets, type ExtractedSecret } from './secret-import.ts';
+import { hasSuspectedSecret } from './secret-scan.ts';
 import type { SecretResolver, SecretScheme } from './secrets.ts';
 import { findTarget, isSelected, nextSelectors } from './toggle.ts';
 import { desiredUnits } from './units.ts';
@@ -31,8 +32,10 @@ export interface CapturePlan {
   target: string;
   /** append: a new entry in the root manifest; extend-to: add the target to an identical entry. */
   change: 'append' | 'extend-to' | 'none';
-  /** The entry as written (secrets already replaced by references). */
+  /** The entry for display: secrets are references, values that may be secrets are hidden. */
   entry?: string;
+  /** The written entry holds a value that may be a secret and was not converted. */
+  suspected?: boolean;
   /** Secrets moved out of the entry: reference → value. Never print `value`. */
   secrets: ExtractedSecret[];
   manifestChange: ManifestChange | null;
@@ -68,7 +71,7 @@ export async function planCapture(
   if (!CAPTURABLE.has(kind)) throw new ManifestError(`unknown kind "${kind}"`);
 
   const { definitions } = await scanTarget(target, options.home);
-  const ofKind = definitions.filter((definition) => definition.kind === kind);
+  const ofKind = withDistinctNames(definitions).filter((definition) => definition.kind === kind);
   const found =
     ofKind.find((definition) => definition.name === name) ??
     ofKind.find((definition) => configKey(definition) === name);
@@ -121,14 +124,15 @@ export async function planCapture(
   const extraction =
     options.secrets === 'keep' ? null : extractSecrets([captured], options.secrets);
   const resource = extraction?.resources[0] ?? captured;
-  const entry = renderEntry(resource, options.home);
+  const entry = renderEntry(resource, options.home, 'file');
   const before = await readFile(options.manifestPath, 'utf8');
   const after = `${before.replace(/\n*$/, '')}\n\n${entry}\n`;
   await reparse(options.manifestPath, { [options.manifestPath]: after }, options.home);
   return {
     ...base,
     change: 'append',
-    entry,
+    entry: options.secrets === 'keep' ? entry : renderEntry(resource, options.home, 'screen'),
+    suspected: options.secrets !== 'keep' && hasSuspectedSecret(resource),
     secrets: extraction?.secrets ?? [],
     manifestChange: { path: options.manifestPath, before, after },
   };

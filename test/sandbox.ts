@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { applyPlan } from '../src/apply.ts';
@@ -7,6 +17,14 @@ import { parseManifest } from '../src/manifest.ts';
 import { buildPlan, type Plan } from '../src/planner.ts';
 import type { SecretResolver } from '../src/secrets.ts';
 import { emptyState, type State } from '../src/state.ts';
+
+const BIN = path.resolve(import.meta.dirname, '../bin/loadout.js');
+
+export interface CliResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
 
 export const TARGETS = `
 [targets.claude]
@@ -77,6 +95,56 @@ export class Sandbox {
     const context = this.context();
     const plan = await buildPlan(this.manifest(body), state, context);
     return { plan, ...(await applyPlan(plan, state, context)) };
+  }
+
+  /** Runs the real binary against this home, with a JSON file standing in for the keychain. */
+  async cli(...args: string[]): Promise<CliResult> {
+    return this.exec(process.execPath, [
+      BIN,
+      ...args,
+      '--manifest',
+      this.path('loadout.toml'),
+      '--state',
+      this.path('state/state.json'),
+    ]);
+  }
+
+  async exec(command: string, args: string[], cwd = this.home): Promise<CliResult> {
+    const { PATH, TMPDIR } = process.env;
+    const child = spawn(command, args, {
+      cwd,
+      env: {
+        PATH,
+        TMPDIR,
+        HOME: this.home,
+        NO_COLOR: '1',
+        GIT_CONFIG_NOSYSTEM: '1',
+        LOADOUT_KEYCHAIN_FILE: this.path('keychain.json'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    const code = await new Promise<number>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (exit) => resolve(exit ?? -1));
+    });
+    return { code, stdout, stderr };
+  }
+
+  /** Every file under the home with its mode and content, to prove a command changed nothing. */
+  async snapshot(): Promise<Record<string, string>> {
+    const files: Record<string, string> = {};
+    for (const entry of (await readdir(this.home, { recursive: true })).sort()) {
+      const stats = await lstat(this.path(entry));
+      const mode = (stats.mode & 0o777).toString(8);
+      if (stats.isSymbolicLink()) files[entry] = `link ${await readlink(this.path(entry))}`;
+      else if (stats.isDirectory()) files[entry] = `dir ${mode}`;
+      else files[entry] = `file ${mode} ${await readFile(this.path(entry), 'utf8')}`;
+    }
+    return files;
   }
 
   context() {
