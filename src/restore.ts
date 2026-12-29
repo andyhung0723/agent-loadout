@@ -4,8 +4,12 @@ import { DRIVERS, type DriverContext, type Snapshot } from './drivers.ts';
 import type { Journal, JournalEntry } from './journal.ts';
 import { fateOf, filesHiddenBy, isOnDisk, isRule, managedFiles } from './exclude-rules.ts';
 import { realFile } from './git-exclude.ts';
+import { describeLink, isLinkIntoRepository } from './links.ts';
+import type { Target } from './manifest.ts';
 import { filterOnly } from './only.ts';
+import { FileError } from './parse-file.ts';
 import type { OwnedUnit, State } from './state.ts';
+import { describeTwin, isSetting, obstacleOnRecord, twinOf } from './units.ts';
 import { fingerprintOf, sha256, stableStringify } from './values.ts';
 
 export interface RestoreResult {
@@ -46,20 +50,33 @@ export async function restoreRun(
   journal: Journal,
   state: State,
   context: DriverContext,
-  options: { only?: string[]; dryRun: boolean },
+  options: { only?: string[]; dryRun: boolean; targets?: Target[] },
 ): Promise<RestoreOutcome> {
-  const { files, rules } = entriesToUndo(journal, options.only);
+  const { files: chosen, rules } = entriesToUndo(journal, options.only);
   const undo: Undo = {
     context,
     dryRun: options.dryRun,
     before: state.units,
     units: { ...state.units },
-    results: new Map([...files, ...rules].map((entry) => [entry, resultOf(entry)])),
+    results: new Map([...chosen, ...rules].map((entry) => [entry, resultOf(entry)])),
     journal: [],
   };
+  const targets = options.targets ?? [];
+  const settings = [...Object.values(state.units), ...chosen.map(ownedBy)]
+    .filter((record) => isSetting(record) && !obstacleOnRecord(record, targets))
+    .map(({ file }) => file);
+  const blocked = new Map(
+    chosen.flatMap((entry) => {
+      const obstacle = entry.change && obstacleTo(entry, targets, settings);
+      return obstacle ? [[entry, obstacle]] : [];
+    }),
+  );
+  for (const [entry, obstacle] of blocked) undo.results.get(entry)!.error = obstacle;
+  const files = chosen.filter((entry) => !blocked.has(entry));
+  await readSettings(files, context);
 
   // Same order as apply: a rule comes back before its file does, and leaves after it.
-  const lines = await bringBackRules(rules, files, undo);
+  const lines = await bringBackRules(rules, files, [...blocked.keys()], undo);
   const gone = await undoFiles(files, lines.failed, undo);
   await settleRules(rules, lines, gone, undo);
 
@@ -75,6 +92,40 @@ export async function restoreRun(
     journal: undo.journal,
     manifest: await restoreManifest(journal, write),
   };
+}
+
+/** Fails on a file that can't be parsed while nothing has been put back yet. */
+async function readSettings(files: JournalEntry[], context: DriverContext): Promise<void> {
+  for (const { change, locator } of files) {
+    if (!change || !isSetting(locator)) continue;
+    try {
+      await DRIVERS[locator.driver].capture(locator, undefined, context);
+    } catch (error) {
+      if (error instanceof FileError) throw error;
+    }
+  }
+}
+
+function ownedBy({ ownedBefore, ownedAfter }: JournalEntry): OwnedUnit {
+  return (ownedAfter ?? ownedBefore)!;
+}
+
+/** A link that was not there during the run can take the file, or a secret in it, elsewhere. */
+function obstacleTo(
+  entry: JournalEntry,
+  targets: Target[],
+  settings: string[],
+): string | undefined {
+  const { locator, change, ownedBefore } = entry;
+  const obstacle = obstacleOnRecord(ownedBy(entry), targets);
+  if (obstacle) return obstacle;
+  const twin = isSetting(locator) && twinOf(locator, settings);
+  if (twin) return `left as is, ${describeTwin(locator, twin)}`;
+
+  const mayHoldSecret = change?.before.value !== undefined && ownedBefore?.holdsSecret !== false;
+  return isSetting(locator) && mayHoldSecret && isLinkIntoRepository(locator.file)
+    ? `${describeLink(locator.file)} in a repository, and the old value can hold a secret`
+    : undefined;
 }
 
 /** `--only` picks files; the exclude lines that hide them come along, whoever they are listed under. */
@@ -98,23 +149,33 @@ function resultOf({ key, resource, target, action, change, locator }: JournalEnt
 }
 
 /** Puts back the lines that were on record before the run, or that a returning file needs. */
-async function bringBackRules(rules: JournalEntry[], files: JournalEntry[], undo: Undo) {
+async function bringBackRules(
+  rules: JournalEntry[],
+  files: JournalEntry[],
+  blocked: JournalEntry[],
+  undo: Undo,
+) {
   const returning = new Set(
     files
       .filter(({ change }) => change?.before.value !== undefined)
       .map(({ locator }) => realFile(locator.file)),
   );
+  const blockedPaths = new Set(blocked.map(({ locator }) => realFile(locator.file)));
   const wasPresent = new Set<JournalEntry>();
   const isPresent = new Set<JournalEntry>();
   const failed = new Set<string>();
   for (const entry of rules) {
     const { key, locator, ownedBefore } = entry;
     try {
+      const hidden = filesHiddenBy(locator);
+      if (hidden.some((file) => blockedPaths.has(file)) && !hidden.some((f) => returning.has(f))) {
+        throw new Error('left as is, like the file it hides');
+      }
       const line = await DRIVERS.line.capture(locator, undefined, undo.context);
       if (line.value !== undefined) {
         wasPresent.add(entry);
         isPresent.add(entry);
-      } else if (ownedBefore || filesHiddenBy(locator).some((file) => returning.has(file))) {
+      } else if (ownedBefore || hidden.some((file) => returning.has(file))) {
         if (!undo.dryRun) await DRIVERS.line.revert(locator, {}, lineOf(entry), undo.context);
         isPresent.add(entry);
         undo.results.get(entry)!.effect = `undo ${entry.action}`;

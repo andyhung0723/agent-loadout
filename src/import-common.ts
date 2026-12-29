@@ -1,10 +1,10 @@
 // Import helpers shared by the tool adapters (src/tools/*): each adapter reads its own config
 // files and turns entries into manifest definitions with these.
 import path from 'node:path';
-import { parse as parseToml } from 'smol-toml';
 import { readOrNull } from './documents.ts';
 import type { Definition } from './importer.ts';
 import type { HookSpec, Kind, McpServer, Overrides } from './manifest.ts';
+import { parseJson, parseToml } from './parse-file.ts';
 import { collapseHome } from './paths.ts';
 import { findSecretsIn, replaceSpans } from './secret-scan.ts';
 import { isPlainObject, stableStringify, withoutUndefined, type Plain } from './values.ts';
@@ -109,13 +109,13 @@ export function isAppManaged(server: Plain): boolean {
 export async function readJson(file: string): Promise<Plain> {
   const text = await readOrNull(file);
   if (!text?.trim()) return {};
-  const parsed: unknown = JSON.parse(text);
+  const parsed = parseJson(file, text);
   return isPlainObject(parsed) ? parsed : {};
 }
 
 export async function readToml(file: string): Promise<Plain> {
   const text = await readOrNull(file);
-  return text ? parseToml(text) : {};
+  return text ? parseToml(file, text) : {};
 }
 
 export function collapseLeadingHome(command: string, home: string): string {

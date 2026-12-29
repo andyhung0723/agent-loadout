@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, lstatSync } from 'node:fs';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,7 +8,7 @@ import { extractAgent } from './agent-extract.ts';
 import { applyPlan } from './apply.ts';
 import { planCapture } from './capture.ts';
 import { describeMisuse } from './command-options.ts';
-import { Backup, Documents, PRIVATE_FILE_MODE } from './documents.ts';
+import { Backup, Documents, PRIVATE_FILE_MODE, PRIVATE_FOLDER_MODE } from './documents.ts';
 import { createDefaultResolver, keychainStore, storeSecrets, type StoreResult } from './secrets.ts';
 import { extractSecrets, KEYCHAIN_PREFIX, type ExtractedSecret } from './secret-import.ts';
 import {
@@ -36,9 +36,10 @@ import { filterOnly, OnlyError } from './only.ts';
 import { tomlValue } from './toml-text.ts';
 import { LockError, withLock } from './lock.ts';
 import { scanSharedCodexSkills } from './shared.ts';
-import { planToggle, toggleInManifest } from './toggle.ts';
+import { planToggle } from './toggle.ts';
 import { findUnmanaged } from './unmanaged.ts';
 import { exists } from './observe.ts';
+import { FileError } from './parse-file.ts';
 import {
   collapseHome,
   DEFAULT_MANIFEST_PATH,
@@ -58,7 +59,7 @@ import {
 import { loadState, saveState } from './state.ts';
 import { toStatusMatrix } from './status.ts';
 
-const EXIT = { ok: 0, blocked: 2, usage: 64, manifest: 65, locked: 75 } as const;
+const EXIT = { ok: 0, failed: 1, blocked: 2, usage: 64, manifest: 65, locked: 75 } as const;
 
 const USAGE = `Usage: loadout <command> [options]
 
@@ -255,6 +256,10 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write(`${error.message}\n`);
       return EXIT.locked;
     }
+    if (error instanceof FileError) {
+      process.stderr.write(`${error.message}\n`);
+      return EXIT.failed;
+    }
     throw error;
   }
 }
@@ -263,20 +268,30 @@ export async function main(argv: string[]): Promise<number> {
 function locked<T>(context: Context, command: string, run: () => Promise<T>): Promise<T> {
   return withLock(path.dirname(context.statePath), command, async () => {
     const result = await run();
+    await closeBackups(backupsRoot(context));
     await autoPrune(context);
     return result;
   });
 }
 
+/** Backups hold resolved secrets, and older versions could leave the folder open to others. */
+async function closeBackups(root: string): Promise<void> {
+  const isFolder = lstatSync(root, { throwIfNoEntry: false })?.isDirectory();
+  if (isFolder) await chmod(root, PRIVATE_FOLDER_MODE);
+}
+
+/** For commands that also work without a manifest. One that can't be read is still an error. */
+async function manifestIfAny(context: Context): Promise<Manifest | null> {
+  return (await exists(context.manifestPath)) ? loadManifest(context.manifestPath) : null;
+}
+
 /**
- * Applies `[backups]` from the manifest (defaults when it can't be read) but always keeps the
+ * Applies `[backups]` from the manifest (defaults when there is none) but always keeps the
  * newest run, so the change just made stays undoable. Never fails the command it follows.
  */
 async function autoPrune(context: Context): Promise<void> {
   try {
-    const policy = await loadManifest(context.manifestPath)
-      .then((manifest) => manifest.backups ?? DEFAULT_RETENTION)
-      .catch(() => DEFAULT_RETENTION);
+    const policy = (await manifestIfAny(context))?.backups ?? DEFAULT_RETENTION;
     const root = backupsRoot(context);
     const runs = await planPrune(root, { ...policy, keep: Math.max(1, policy.keep) });
     await prune(root, runs);
@@ -289,9 +304,7 @@ async function runPrune(
   context: Context,
   options: { keep?: string; olderThan?: string; dryRun: boolean },
 ): Promise<number> {
-  const configured = await loadManifest(context.manifestPath)
-    .then((manifest) => manifest.backups ?? DEFAULT_RETENTION)
-    .catch(() => DEFAULT_RETENTION);
+  const configured = (await manifestIfAny(context))?.backups ?? DEFAULT_RETENTION;
   const keep = options.keep === undefined ? configured.keep : wholeNumber(options.keep);
   const maxAgeDays =
     options.olderThan === undefined
@@ -525,8 +538,7 @@ async function runToggle(
     return EXIT.usage;
   }
 
-  const edit = options.dryRun ? planToggle : toggleInManifest;
-  const { manifest, result, change } = await edit(context.manifestPath, {
+  const { manifest, result, change } = await planToggle(context.manifestPath, {
     resource,
     target,
     enabled: state === 'on',
@@ -537,7 +549,11 @@ async function runToggle(
       ? `${result.resource} → ${result.target}: ${options.dryRun ? `would be ${state}` : state}  (to: ${JSON.stringify(result.before)} → ${JSON.stringify(result.after)})`
       : `${result.resource} → ${result.target}: already ${state}`;
 
+  const saveManifest = async () => {
+    if (change && !options.dryRun) await writeChange(change);
+  };
   if (!options.apply || !result.changed) {
+    await saveManifest();
     print(context, { ...(options.dryRun ? { dryRun: true } : {}), toggle: result }, summary);
     return EXIT.ok;
   }
@@ -556,6 +572,7 @@ async function runToggle(
     );
     return entries.some((entry) => BLOCKED_ACTIONS.has(entry.action)) ? EXIT.blocked : EXIT.ok;
   }
+  await saveManifest();
   const outcome = await applyPlan(inputs.plan, inputs.state, inputs.drivers);
   await saveState(context.statePath, outcome.state);
   const journaled = await journalRun(
@@ -637,6 +654,9 @@ async function runCapture(
     print(context, { dryRun: options.dryRun, capture: publicPlan }, details);
     return EXIT.ok;
   }
+
+  // Fails on a file that can't be read while nothing has been stored or written yet.
+  if (options.apply) await loadPlanInputs(context);
 
   if (options.secrets === 'keychain' && plan.secrets.length > 0) {
     const store = keychainStore();
@@ -795,7 +815,8 @@ async function runRestore(
   const runId = id === 'latest' ? (await listRuns(root))[0]!.id : id;
   const state = await loadState(context.statePath);
   const { backupDir, run, drivers } = newRun(context);
-  const outcome = await restoreRun(journal, state, drivers, options);
+  const targets = (await manifestIfAny(context))?.targets ?? [];
+  const outcome = await restoreRun(journal, state, drivers, { ...options, targets });
 
   let journaled = false;
   if (!options.dryRun) {
@@ -891,7 +912,7 @@ async function runAgent(
   await writeFile(out, result.source);
 
   if (options.add) {
-    await withLock(path.dirname(context.statePath), 'agent extract', async () => {
+    await locked(context, 'agent extract', async () => {
       const text = await readFile(context.manifestPath, 'utf8');
       const entry = [
         '[[agent]]',

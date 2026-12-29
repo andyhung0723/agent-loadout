@@ -164,6 +164,7 @@ loadout secret check github             # exit 0 存在 / 2 不存在；永遠�
 | Code | 意義                            |
 | :--- | :------------------------------ |
 | `0`  | 成功                            |
+| `1`  | 設定檔或 state 格式錯誤         |
 | `2`  | 被擋下（conflict / unresolved） |
 | `64` | 用法錯誤（含 `--only` 沒命中）  |
 | `65` | Manifest 錯誤                   |
@@ -420,6 +421,7 @@ to = ["*"]
 | **樂觀寫入**        | 每個要修改的檔案在寫入前重新讀取。若 `plan` 之後被其他程序改過（執行中的 Claude session 會一直存 `.claude.json`），只比對 plan 讀過或要改的 key：沒變就把修改重放到新內容上；有變就跳過該檔案並指出是哪個 key                                           |
 | **備份與復原**      | 每個被覆寫的檔案都先複製到 `backups/<run>/`，保留檔案權限。`apply`、`toggle`、`release`、`restore` 會寫 `journal.json`，記錄每筆的前後值與擁有權                                                                                                        |
 | **檔案權限**        | 新增的個人設定檔和 manifest 只有你能讀（0600），會 commit 的專案檔案用一般權限。既有檔案的權限不會改；如果要寫入 secret 的檔案別人也讀得到，`plan` 和 `apply` 會提醒並附上 `chmod 600` 指令                                                             |
+| **連結**            | 專案裡的資料夾連到專案的 git repo 外，或專案的設定檔本身是連結時，那一項是 `conflict`，不會寫入。帳號的設定檔是連結時（例如連到 dotfiles）會改連結指到的檔案，連結保留；那個檔案在 git repo 裡就不寫入 secret                                           |
 | **單一寫入者**      | 寫入類指令（`apply`、`toggle`、`release`、`restore`、`adopt`、`capture`、`import --write`、`agent extract --add`）會在 state 旁取得跨程序鎖，herdr mod 與 CLI 不會交錯寫入。鎖被占用時最多等 10 秒，之後 exit 75 並指出持有者；已死程序留下的鎖會被接管 |
 | **Codex hook 信任** | Codex 用陣列 index 記錄 hook 信任（`[hooks.state]`）。loadout 新的 hook group 一律附加在後、改過的就地取代，既有 index 不變；**從不寫入信任狀態**，由 Codex 自己詢問你                                                                                  |
 
@@ -469,6 +471,7 @@ node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，�
 ## ⚠️ 已知限制 (Known Limits)
 
 - 備份與 journal 可能含有已解析的 secret。它們放在 `0700` 的 `~/.local/state/agent-loadout/backups/`（journal 為 `0600`），並依保留策略清理。
+- 兩個 profile 的設定檔連到同一份檔案，而且 manifest 在兩邊都放了設定時，兩邊都是 `conflict`，不會寫入。讓每個 profile 用自己的檔案，或只在其中一個放設定。
 - `restore` TOML table 時會用 loadout 自己的格式重寫該 block；block 內的註解只存在於完整備份檔。`adopt` 沒有 journal，無法用 `restore` 復原。
 - App 管理的項目（例如 Codex 內建的 `computer-use` / `node_repl` MCP servers）會隨 app 更新變動，請改用 `mode = "observe"` 或從 manifest 移除，不要接管。
 - Codex 的 hooks 要在該 profile 的 `config.toml` 設定 `[features] hooks = true` 才會生效。loadout 不會替你打開這個開關，只會在 `plan` / `status` 提出警告。

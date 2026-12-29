@@ -69,6 +69,23 @@ describe('hooks', () => {
     assert.deepEqual(after.hooks.PreToolUse[1], FOREIGN_HOOK);
   });
 
+  test('two hooks of one event changed to the same command are both replaced', async () => {
+    const hooks = (a: string, b: string) =>
+      Object.entries({ a, b })
+        .map(
+          ([name, command]) =>
+            `[[hook]]\nname = "${name}"\nevents = ["Stop"]\ncommand = "${command}"\nto = ["claude"]\n`,
+        )
+        .join('\n');
+    const first = await box.reconcile(hooks('old-a', 'old-b'));
+    await box.reconcile(hooks('new', 'new'), first.state);
+    const { Stop } = (await box.readJson('.claude/settings.json')).hooks;
+    assert.deepEqual(
+      Stop.map((group: typeof FOREIGN_HOOK) => group.hooks[0]!.command),
+      ['new', 'new'],
+    );
+  });
+
   test('removing the hook resource deletes only the owned groups', async () => {
     await box.write(
       '.claude/settings.json',

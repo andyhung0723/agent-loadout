@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, stat, symlink } from 'node:fs/promises';
+import fs, { chmod, mkdir, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { afterEach, before, beforeEach, describe, mock, test } from 'node:test';
 import { writeAtomic } from '../src/documents.ts';
@@ -163,5 +163,59 @@ describe('files that already exist', () => {
     assert.deepEqual(createdWith, ['600']);
     assert.equal(await box.read('private.json'), '{"a":1}');
     assert.equal(await mode('private.json'), '600');
+  });
+});
+
+describe('the backups folder', () => {
+  const adoptCopy = async () => {
+    for (const folder of ['.claude/skills', 'src/skills']) {
+      await box.write(`${folder}/demo/SKILL.md`, '# demo\n');
+    }
+    const demo = box.path('.claude/skills/demo');
+    assert.equal((await box.cli('adopt', demo, '--into', box.path('src/skills'))).code, 0);
+  };
+
+  test('is private when adopt is the first to write to it', async () => {
+    await box.write('loadout.toml', TARGETS);
+    await adoptCopy();
+    assert.equal(await mode('state/backups'), '700');
+    for (const run of await readdir(box.path('state/backups'))) {
+      assert.equal(await mode(`state/backups/${run}`), '700');
+    }
+  });
+
+  test('left open by an older version is closed by the next command that writes', async () => {
+    await mkdir(box.path('state/backups/2026-01-01T00-00-00.000Z/adopted'), { recursive: true });
+    await box.write('loadout.toml', TARGETS + MCP('m', 'x', 'codex'));
+    for (const command of [['plan'], ['apply', '--dry-run'], ['history']]) {
+      await box.cli(...command);
+      assert.equal(await mode('state/backups'), '755', command.join(' '));
+    }
+    assert.equal((await box.cli('apply')).code, 0);
+    assert.equal(await mode('state/backups'), '700');
+  });
+
+  test('left open is closed by agent extract --add too', async () => {
+    await mkdir(box.path('state/backups'), { recursive: true });
+    await box.write('loadout.toml', TARGETS);
+    await box.write('.claude/agents/rev.md', '---\nname: rev\ndescription: d\n---\nbody\n');
+    const out = box.path('src/rev.toml');
+    const { code, stderr } = await box.cli('agent', 'extract', 'rev', '--out', out, '--add');
+    assert.equal(code, 0, stderr);
+    assert.equal(await mode('state/backups'), '700');
+  });
+
+  test('is not changed by a command that fails, or when it is something else', async () => {
+    await mkdir(box.path('state/backups'), { recursive: true });
+    await box.write('loadout.toml', 'broken = = 1\n');
+    assert.equal((await box.cli('apply')).code, 65);
+    assert.equal(await mode('state/backups'), '755');
+
+    await rm(box.path('state/backups'), { recursive: true });
+    await mkdir(box.path('elsewhere'));
+    await symlink(box.path('elsewhere'), box.path('state/backups'));
+    await box.write('loadout.toml', TARGETS + MCP('m', 'x', 'codex'));
+    assert.equal((await box.cli('apply')).code, 0);
+    assert.equal(await mode('elsewhere'), '755');
   });
 });

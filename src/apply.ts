@@ -3,8 +3,8 @@ import type { JournalEntry } from './journal.ts';
 import { BLOCKED_ACTIONS, type Plan, type PlanEntry } from './planner.ts';
 import { filesHiddenBy, isOnDisk, isRule, ruleId } from './exclude-rules.ts';
 import { realFile } from './git-exclude.ts';
-import type { State } from './state.ts';
-import type { Locator } from './units.ts';
+import { isSameOwnership, type State } from './state.ts';
+import { isSetting, type Locator } from './units.ts';
 
 export interface ApplyResult {
   entry: PlanEntry;
@@ -96,7 +96,7 @@ export async function applyPlan(
     const ownedBefore = units[entry.key] ?? null;
     if (!hasFailed) recordOwnership(plan, entry, units, change !== undefined);
     const ownedAfter = units[entry.key] ?? null;
-    const isUnchanged = !change && JSON.stringify(ownedBefore) === JSON.stringify(ownedAfter);
+    const isUnchanged = !change && isSameOwnership(ownedBefore, ownedAfter);
     if (isUnchanged && !hidesTouched(entry)) continue;
     const { driver, file, pointer } = locatorOf(plan, entry);
     journal.push({
@@ -164,11 +164,13 @@ function recordOwnership(
     case 'ok': {
       const unit = plan.desired.get(entry.key);
       if (!unit) return;
-      const { driver, file, pointer, resource, target, fingerprint } = unit;
+      const { driver, file, pointer, resource, target, fingerprint, project } = unit;
       const added = isRule(unit) && (changed || units[entry.key]?.added);
       units[entry.key] = {
         ...{ driver, file, pointer, resource, target, fingerprint },
         ...(added ? { added } : {}),
+        ...(isRule(unit) ? {} : { project: project ?? null }),
+        ...(isSetting(unit) ? { holdsSecret: unit.holdsSecret ?? false } : {}),
       };
       return;
     }

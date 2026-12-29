@@ -1,9 +1,17 @@
 import { cp, mkdir, readFile, rename, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
-import { writeAtomic } from './documents.ts';
+import { PRIVATE_FOLDER_MODE, writeAtomic } from './documents.ts';
 import type { ManifestChange } from './journal.ts';
 import { planToEdit, reparse } from './manifest-edit.ts';
-import { loadManifest, ManifestError, resourceId, type Manifest, type Target } from './manifest.ts';
+import { linkLeaving } from './links.ts';
+import {
+  isProject,
+  loadManifest,
+  ManifestError,
+  resourceId,
+  type Manifest,
+  type Target,
+} from './manifest.ts';
 import { observe } from './observe.ts';
 import { expandHome } from './paths.ts';
 import type { State } from './state.ts';
@@ -37,6 +45,8 @@ export async function planAdopt(input: string, options: AdoptOptions): Promise<A
   const manifest = await loadManifest(options.manifestPath, options.home);
   const original = expandHome(input, options.home);
   const { kind, target } = locate(original, manifest);
+  const stray = isProject(target) && linkLeaving(target.dir, original);
+  if (stray) throw new ManifestError(stray);
 
   if ((await observe(original)).type !== 'other') {
     throw new ManifestError(`${original} is not a real ${kind === 'skill' ? 'directory' : 'file'}`);
@@ -121,7 +131,7 @@ function locate(original: string, manifest: Manifest): { kind: AdoptableKind; ta
 async function relocate(plan: AdoptPlan, backupDir: string): Promise<void> {
   if (plan.mode === 'link-to-identical') {
     const parked = path.join(backupDir, plan.target, path.basename(plan.original));
-    await mkdir(path.dirname(parked), { recursive: true });
+    await mkdir(path.dirname(parked), { recursive: true, mode: PRIVATE_FOLDER_MODE });
     await move(plan.original, parked);
     return;
   }

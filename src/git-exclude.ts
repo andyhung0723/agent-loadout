@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { realpathSync } from './paths.ts';
 
 /** The rule that keeps one file out of `git status`, and the exclude file it belongs in. */
 export interface Exclusion {
@@ -9,23 +10,28 @@ export interface Exclusion {
 
 /**
  * Finds the repository a file is in: `.git` on the file's folder or any parent, either a folder
- * or, in a worktree or submodule, a pointer to one. Worktrees share the main checkout's exclude
- * file. Null outside a repository.
+ * or, in a worktree or submodule, a pointer to one. Null outside a repository.
  *
  * Throws when it can't tell which exclude file belongs to this checkout. Without a rule the file
  * could be committed, and a pointer that came with the folder must not choose where to write.
  */
 export function exclusionFor(file: string): Exclusion | null {
   const target = realFile(file);
-  for (let folder = path.dirname(target); ; folder = path.dirname(folder)) {
-    const gitFolder = gitFolderOf(folder);
-    if (gitFolder) {
-      return {
-        file: path.join(infoFolder(gitFolder), 'exclude'),
-        line: '/' + path.relative(folder, target).split(path.sep).map(literalPattern).join('/'),
-      };
-    }
-    if (folder === path.dirname(folder)) return null;
+  const repository = repositoryOf(path.dirname(target));
+  if (!repository) return null;
+  const { root, gitFolder } = repository;
+  return {
+    file: path.join(infoFolder(gitFolder), 'exclude'),
+    line: '/' + path.relative(root, target).split(path.sep).map(literalPattern).join('/'),
+  };
+}
+
+/** The checkout a real folder is in, and the git folder it shares with its other worktrees. */
+export function repositoryOf(folder: string): { root: string; gitFolder: string } | null {
+  for (let root = folder; ; root = path.dirname(root)) {
+    const gitFolder = gitFolderOf(root);
+    if (gitFolder) return { root, gitFolder };
+    if (root === path.dirname(root)) return null;
   }
 }
 

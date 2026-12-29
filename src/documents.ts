@@ -12,12 +12,14 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { parse as parseToml } from 'smol-toml';
+import { describeLink, isLink, leadsTo } from './links.ts';
+import { FileError, parseJson, parseToml } from './parse-file.ts';
 import { removeTomlTable, upsertTomlTable } from './toml-text.ts';
 import { isPlainObject, stableStringify, type Plain } from './values.ts';
 
 /** For files that can hold a resolved secret; an existing file keeps the mode it has. */
 export const PRIVATE_FILE_MODE = 0o600;
+export const PRIVATE_FOLDER_MODE = 0o700;
 
 type Format = 'json' | 'toml';
 
@@ -60,7 +62,7 @@ export class Documents {
   async tomlGet(file: string, pointer: string[]): Promise<unknown> {
     const document = await this.#load(file, 'toml');
     touch(document, pointer);
-    return getIn(parseTomlText(file, document.text), pointer);
+    return getIn(parseToml(file, document.text), pointer);
   }
 
   async tomlUpsert(file: string, pointer: string[], table: Plain): Promise<void> {
@@ -80,7 +82,7 @@ export class Documents {
    * none of the values this plan read or edits moved, the edits are replayed onto the new
    * content (a running Claude session bumping `numStartups` doesn't block an apply); otherwise
    * the file is skipped and the moved key is named. New files are private unless a repository
-   * commits them.
+   * commits them. A link to a settings file stays one: what it leads to is written.
    */
   async flush(
     backup: Backup,
@@ -90,13 +92,16 @@ export class Documents {
     for (const [file, document] of this.#loaded) {
       if (!document.dirty) continue;
       try {
+        const destination = leadsTo(file);
+        if (isLink(destination)) throw new Error(`${describeLink(destination)}, left as is`);
         const current = await readOrNull(file);
         const text =
           current === document.original
             ? this.#render(file, document)
             : rebase(file, document, current);
         await backup.save(file);
-        await writeAtomic(file, text, committedFiles.has(file) ? undefined : PRIVATE_FILE_MODE);
+        const newFileMode = committedFiles.has(file) ? undefined : PRIVATE_FILE_MODE;
+        await writeAtomic(destination, text, newFileMode);
         document.original = text;
         document.text = text;
         document.dirty = false;
@@ -137,7 +142,7 @@ export class Documents {
     const cached = this.#json.get(file);
     if (cached) return cached;
     const document = await this.#load(file, 'json');
-    const data = parseJsonText(file, document.text);
+    const data = parseSettings(file, document.text);
     this.#json.set(file, data);
     return data;
   }
@@ -148,7 +153,7 @@ function touch(document: LoadedDocument, pointer: string[]): void {
 }
 
 function rebase(file: string, document: LoadedDocument, current: string | null): string {
-  const parse = document.format === 'toml' ? parseTomlText : parseJsonText;
+  const parse = document.format === 'toml' ? parseToml : parseSettings;
   const before = parse(file, document.original ?? '');
   const after = parse(file, current ?? '');
   for (const pointer of document.touched.values()) {
@@ -177,24 +182,11 @@ function renderJson(data: Plain): string {
   return JSON.stringify(data, null, 2) + '\n';
 }
 
-function parseJsonText(file: string, text: string): Plain {
+function parseSettings(file: string, text: string): Plain {
   if (text.trim() === '') return {};
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`${file}: invalid JSON (${(error as Error).message})`);
-  }
-  if (!isPlainObject(data)) throw new Error(`${file}: top level must be a JSON object`);
+  const data = parseJson(file, text);
+  if (!isPlainObject(data)) throw new FileError(`${file}: top level must be a JSON object`);
   return data;
-}
-
-function parseTomlText(file: string, text: string): Plain {
-  try {
-    return parseToml(text);
-  } catch (error) {
-    throw new Error(`${file}: invalid TOML (${(error as Error).message})`);
-  }
 }
 
 export class Backup {
@@ -210,7 +202,7 @@ export class Backup {
     this.#saved.add(file);
     try {
       const dest = path.join(this.#root, file);
-      await mkdir(this.#root, { recursive: true, mode: 0o700 });
+      await mkdir(this.#root, { recursive: true, mode: PRIVATE_FOLDER_MODE });
       await mkdir(path.dirname(dest), { recursive: true });
       if ((await lstat(file)).isDirectory()) {
         await cp(file, dest, { recursive: true, verbatimSymlinks: true });

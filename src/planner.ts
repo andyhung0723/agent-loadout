@@ -2,11 +2,24 @@ import { DRIVERS, type DriverContext, type PlanContext } from './drivers.ts';
 import { modeOrNull } from './documents.ts';
 import { fateOf, filesHiddenBy, isRule, managedFiles, isOnDisk, ruleId } from './exclude-rules.ts';
 import { realFile } from './git-exclude.ts';
-import type { Manifest } from './manifest.ts';
+import type { Manifest, Target } from './manifest.ts';
 import { collapseHome, shellPath } from './paths.ts';
 import { adapterOf } from './tools/index.ts';
 import type { OwnedUnit, State } from './state.ts';
-import { describeLocation, desiredUnits, unitKey, type Locator, type Unit } from './units.ts';
+import {
+  describeLocation,
+  desiredUnits,
+  isSetting,
+  describeTwin,
+  linkedSetting,
+  obstacleAt,
+  obstacleOnRecord,
+  projectOnRecord,
+  twinOf,
+  unitKey,
+  type Locator,
+  type Unit,
+} from './units.ts';
 import { sha256 } from './values.ts';
 
 export type Action =
@@ -67,11 +80,22 @@ export async function buildPlan(
   }
   for (const [key, owned] of Object.entries(state.units)) {
     if (desired.has(key)) continue;
-    (isRule(owned) ? unneededRules : files).push(await planOrphan(key, owned, context));
+    (isRule(owned) ? unneededRules : files).push(
+      await planOrphan(key, owned, manifest.targets, context),
+    );
   }
 
   const selected = new Set(select([...files, ...unneededRules]));
-  const selectedFiles = files.filter((entry) => selected.has(entry));
+  const waiting = files
+    .filter((entry) => !desired.has(entry.key) && !selected.has(entry))
+    .map(({ key }) => state.units[key]!);
+  const holders = [
+    ...units.filter((unit) => !obstacleAt(unit, unit.project)),
+    ...waiting.filter((record) => !obstacleOnRecord(record, manifest.targets)),
+  ];
+  const selectedFiles = files
+    .filter((entry) => selected.has(entry))
+    .map((entry) => withoutTwin(entry, state.units[entry.key], holders));
   const plan = { desired, owned: state.units };
   return {
     ...plan,
@@ -181,6 +205,7 @@ async function planDesired(
   });
 
   if (unit.observe) return observeEntry(unit, context, entry);
+  if (unit.obstacle) return entry('conflict', unit.obstacle);
   if (unit.problem) return entry('unresolved', unit.problem);
 
   const observed = await DRIVERS[unit.driver].inspect(
@@ -188,13 +213,15 @@ async function planDesired(
     { desired: unit.fingerprint, recorded: owned?.fingerprint },
     context,
   );
+  const write = (action: Action) =>
+    unit.withheld ? entry('unresolved', unit.withheld) : entry(action);
   switch (observed.state) {
     case 'missing':
-      return entry('create');
+      return write('create');
     case 'desired':
       return entry(owned ? 'ok' : 'adopt');
     case 'recorded':
-      return entry('replace');
+      return write('replace');
     case 'other':
       return entry(
         'conflict',
@@ -220,26 +247,50 @@ async function observeEntry(
   return { ...entry('observe', OBSERVATION_DETAIL[observation]), observation };
 }
 
+/**
+ * Earlier versions wrote through links that leave the project, so what they left is still removed
+ * there. A settings file that became a link is one loadout never wrote to.
+ */
 async function planOrphan(
   key: string,
   owned: OwnedUnit,
+  targets: Target[],
   context: DriverContext,
 ): Promise<PlanEntry> {
-  const observed = await DRIVERS[owned.driver].inspect(
-    owned,
-    { recorded: owned.fingerprint },
-    context,
-  );
   const base = {
     key,
     resource: owned.resource,
     target: owned.target,
     location: describeLocation(owned),
   };
+  const link = projectOnRecord(owned, targets) !== undefined && linkedSetting(owned);
+  if (link) return { ...base, action: 'forget', detail: `left as is, ${link}` };
+
+  const observed = await DRIVERS[owned.driver].inspect(
+    owned,
+    { recorded: owned.fingerprint },
+    context,
+  );
   if (observed.state === 'recorded') return { ...base, action: 'remove' };
   const detail =
     observed.state === 'missing' ? 'already gone' : 'changed outside loadout, left as is';
   return { ...base, action: 'forget', detail };
+}
+
+/** What links put in one place is only removed once nobody else has it, now or on record. */
+function withoutTwin(entry: PlanEntry, owned: OwnedUnit | undefined, holders: Locator[]) {
+  if (entry.action !== 'remove' || !owned) return entry;
+  const alike = holders.filter((holder) => isSetting(holder) === isSetting(owned));
+  const twin = twinOf(
+    owned,
+    alike.map(({ file }) => file),
+  );
+  if (!twin) return entry;
+  return {
+    ...entry,
+    action: 'forget' as const,
+    detail: `left as is, ${describeTwin(owned, twin)}`,
+  };
 }
 
 async function collectWarnings(

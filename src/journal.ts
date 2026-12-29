@@ -1,5 +1,6 @@
 import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PRIVATE_FOLDER_MODE } from './documents.ts';
 import type { Snapshot } from './drivers.ts';
 import type { Action } from './planner.ts';
 import type { OwnedUnit } from './state.ts';
@@ -46,8 +47,7 @@ export interface RunSummary {
  * 0700 backups folder with mode 0600, like the full-file backups next to them.
  */
 export async function writeJournal(runDir: string, journal: Journal): Promise<void> {
-  await mkdir(path.dirname(runDir), { recursive: true, mode: 0o700 });
-  await mkdir(runDir, { recursive: true, mode: 0o700 });
+  await mkdir(runDir, { recursive: true, mode: PRIVATE_FOLDER_MODE });
   const file = path.join(runDir, JOURNAL);
   await writeFile(file, JSON.stringify(journal, null, 2) + '\n', { mode: 0o600 });
   await chmod(file, 0o600);

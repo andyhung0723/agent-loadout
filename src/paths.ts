@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync as nodeRealpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,12 @@ export function shellPath(file: string): string {
   const short = collapseHome(file);
   return /^~?[\w/.@%+=:,-]+$/.test(short) ? short : `'${file.replaceAll("'", `'\\''`)}'`;
 }
+
+/**
+ * Where the operating system ends up, which is where a write goes. Node's own `realpathSync` drops
+ * a `..` in a link before it follows the link in front of it: another place, or an endless loop.
+ */
+export const realpathSync = nodeRealpathSync.native;
 
 export async function samePath(a: string, b: string): Promise<boolean> {
   if (path.resolve(a) === path.resolve(b)) return true;

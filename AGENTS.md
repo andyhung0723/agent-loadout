@@ -53,6 +53,7 @@ manifest.ts ─▶ units.ts ─▶ planner.ts ─▶ apply.ts
 | `tools/<tool>.ts`                       | Tool adapter: layout, value placement, agent format, import, warnings     |
 | `tools/index.ts` / `layout.ts`          | Adapter registry, `supports`, `layoutOf` / the generic `Layout` shape     |
 | `import-common.ts`                      | Import helpers the adapters share (hooks, MCP servers, JSON/TOML reads)   |
+| `parse-file.ts`                         | Parse a JSON/TOML file; errors name the file and place, never quote it    |
 | `documents.ts`                          | Cached JSON/TOML documents, optimistic flush, backups, atomic writes      |
 | `toml-text.ts`                          | Block-level TOML surgery that keeps the rest of the file byte-identical   |
 | `planner.ts` / `apply.ts`               | Actions (`create`, `replace`, `adopt`, `remove`, `forget`, …) and effects |
@@ -71,6 +72,7 @@ manifest.ts ─▶ units.ts ─▶ planner.ts ─▶ apply.ts
 | `retention.ts`                          | Prune old runs: outside newest `keep` and older than `max_age_days`       |
 | `git-exclude.ts`                        | Find the `info/exclude` and pattern for a file in any kind of checkout    |
 | `exclude-rules.ts`                      | When a recorded exclude line stays, is left to the user, or goes          |
+| `links.ts`                              | Where links lead, and whether that is still inside the project            |
 | `command-options.ts`                    | Which options and how many arguments each command accepts                 |
 | `cli.ts` / `render.ts`                  | Argument handling, text and `--json` output                               |
 
@@ -107,7 +109,8 @@ tool-specific logic can't creep back into the core.
 2. **No secrets at rest outside target configs and the backups folder.** State stores SHA-256
    fingerprints for value drivers; plan/status/apply/restore output (text and JSON) never
    contains resolved values, and values `import` / `capture` only suspect are hidden on screen
-   (`hideSuspected`). Names derived from a value (hook names, keychain names) never carry it.
+   (`hideSuspected`). Errors never quote a
+   file (`FileError`, printed as one line). Names derived from a value (hook names, keychain names) never carry it.
    New files that can hold a secret are created 0600, their temp files too. Journals
    (`backups/<run>/journal.json`, 0600) hold snapshots, so snapshots must never be attached to
    printed results.
@@ -137,6 +140,12 @@ tool-specific logic can't creep back into the core.
    `apply` and `restore`.
    Shared targets copy instead of linking and refuse resolved secrets (`committed` units), also
    when the secret comes from a profile that writes the same file.
+   Links in a project may not lead out of its repository, and its settings files can't be links:
+   such a unit gets an `obstacle` and is a conflict (`obstacleAt`; `restore` and `adopt` check it
+   too). Links in a profile are the user's own: `documents.ts` edits the file they lead to, and a
+   resolved secret is `withheld` when that file is in a repository. Two targets whose links end in
+   one settings file are a conflict too, and nothing another target still has there is removed
+   (`twinOf`).
    Paths come from `layoutOf`; a kind with no documented path is unsupported, never guessed.
 
 ## Conventions
@@ -151,6 +160,6 @@ tool-specific logic can't creep back into the core.
 - User-visible changes get a line in `CHANGELOG.md`, marked **Action needed** when users must act.
 - A new command or flag needs an entry in `COMMANDS` (`command-options.ts`): options a command does
   not list are refused, so a misplaced `--dry-run` can never be ignored.
-- Exit codes: 0 ok, 2 blocked (conflict/unresolved), 64 usage, 65 manifest error, 75 locked.
+- Exit codes: 0 ok, 1 a file that can't be read, 2 blocked (conflict/unresolved), 64 usage, 65 manifest error, 75 locked.
 - `--json` output is consumed by the herdr mod (`herdr-mods/herdr-loadout`); treat its shape
   as an interface: add fields, don't rename or remove them.

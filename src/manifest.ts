@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
+import { describeTomlError } from './parse-file.ts';
 import { expandHome } from './paths.ts';
 import { assertSelectorsResolve } from './selector.ts';
 import { isPlainObject, type Plain } from './values.ts';
@@ -262,11 +263,11 @@ function collectDocuments(
 
   const visit = (text: string, file: string | undefined, chain: string[]) => {
     const label = chain.length > 0 ? file : undefined;
-    const raw = inFile(label, () => {
+    const raw = inFile(file, () => {
       try {
         return parse(text);
       } catch (error) {
-        throw new ManifestError(`invalid TOML: ${(error as Error).message}`);
+        throw new ManifestError(describeTomlError(error));
       }
     });
     const root = new Reader(raw, '', home);
