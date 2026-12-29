@@ -37,4 +37,4 @@ These are documented and not treated as vulnerabilities. Better ideas are welcom
 - loadout checks links before it writes. It can't stop another program from swapping one in between
 - Git's `info/exclude` can't hide a file that is already tracked
 
-See [安全模型](README.md#️-安全模型-safety-model) and [已知限制](README.md#️-已知限制-known-limits) in the README for the details.
+See [Safety](README.md#safety) and [Known limits](README.md#known-limits) in the README for the details.

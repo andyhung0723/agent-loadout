@@ -2,7 +2,8 @@
 
 Guide for coding agents working on **agent-loadout**: a declarative reconciler that decides what
 each Claude Code / Codex profile (`~/.claude`, `~/.codex`, …) loads. `README.md` is the user
-guide; this file is about changing the code without breaking its guarantees.
+guide, with the same content in Traditional Chinese in `README.zh-TW.md`; this file is about
+changing the code without breaking its guarantees.
 
 ## Commands
 
@@ -15,7 +16,8 @@ node bin/loadout.js <command>   # run the source; acts on the real profiles unle
 ```
 
 `--manifest` and `--state` alone are not a sandbox: `~` in the manifest is still the real home and
-the keychain is still the login keychain. Replace both, as README's 「先在隔離環境試」 does:
+the keychain is still the login keychain. Replace both, as "Try it without touching your accounts"
+in the README does:
 
 ```bash
 HOME="$SANDBOX" LOADOUT_KEYCHAIN_FILE="$SANDBOX/keychain.json" node bin/loadout.js <command> \
@@ -109,8 +111,8 @@ tool-specific logic can't creep back into the core.
 2. **No secrets at rest outside target configs and the backups folder.** State stores SHA-256
    fingerprints for value drivers; plan/status/apply/restore output (text and JSON) never
    contains resolved values, and values `import` / `capture` only suspect are hidden on screen
-   (`hideSuspected`). Errors never quote a
-   file (`FileError`, printed as one line). Names derived from a value (hook names, keychain names) never carry it.
+   (`hideSuspected`). Errors never quote a file (`FileError`, printed as one line). Names derived
+   from a value (hook names, keychain names) never carry it.
    New files that can hold a secret are created 0600, their temp files too. Journals
    (`backups/<run>/journal.json`, 0600) hold snapshots, so snapshots must never be attached to
    printed results.
@@ -157,6 +159,7 @@ tool-specific logic can't creep back into the core.
   `LOADOUT_KEYCHAIN_FILE` (a JSON file standing in for the login keychain) when they store secrets.
 - `import` and `capture` default to the keychain on macOS and to `env` on Linux. Tests that need one
   of them pass `--secrets`, or they fail on the other platform.
+- Change both READMEs together. `test/readme.test.ts` fails when their code blocks or sections differ.
 - User-visible changes get a line in `CHANGELOG.md`, marked **Action needed** when users must act.
 - A new command or flag needs an entry in `COMMANDS` (`command-options.ts`): options a command does
   not list are refused, so a misplaced `--dry-run` can never be ignored.

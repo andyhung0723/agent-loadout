@@ -25,7 +25,7 @@ pnpm exec prettier --check .
 
 CI also scans the whole git history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks).
 
-The tests use a temporary home folder and a fake keychain, so they never touch your accounts. Running `node bin/loadout.js` yourself does. Follow [先在隔離環境試](README.md#先在隔離環境試) in the README to try it safely.
+The tests use a temporary home folder and a fake keychain, so they never touch your accounts. Running `node bin/loadout.js` yourself does. Follow [Try it without touching your accounts](README.md#try-it-without-touching-your-accounts) in the README to try it safely.
 
 [AGENTS.md](AGENTS.md) describes the architecture, the guarantees a change must keep and how to add another tool.
 
@@ -35,7 +35,7 @@ The tests use a temporary home folder and a fake keychain, so they never touch y
 - Use made-up test data. No real tokens, accounts, company names or local paths.
 - Only add fields to `--json` output. Other programs read it, so don't rename or remove any.
 - Explain why if you add a dependency. There are only two.
-- Update the README if a command or a setting changes. It is in Traditional Chinese. If you can't write it, say so in the pull request.
+- Update both READMEs if a command or a setting changes. `README.zh-TW.md` is the same text in Traditional Chinese, and a test checks that the commands match. If you can't write Chinese, say so in the pull request.
 - Add a line to [CHANGELOG.md](CHANGELOG.md) if users will notice the change. Mark it **Action needed** if they have to do something.
 
 By contributing, you agree that your work is released under the [MIT License](LICENSE).

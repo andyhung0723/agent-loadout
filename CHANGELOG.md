@@ -27,10 +27,20 @@ Fixed:
 - `loadout <command> --help` shows the help instead of running the command
 - `--only` accepts names that contain `@`, such as `plugin:name@marketplace`. If a selector matches both a full name and a name on one target, it selects both
 
+New:
+
+- The README is in English, with a [Traditional Chinese version](README.zh-TW.md). It now also covers uninstalling, and its `${keychain:…}` example uses the name `secret set` really stores
+
 Known limits:
 
 - `import` and `capture` replace a secret only in the setting that shows it is one. If another setting holds the same value, it can stay there as plain text. Read the manifest before you commit it
 
 ## 0.5.0 - 2026-11-19
 
-The first tagged version. The [roadmap](README.md#️-roadmap) lists what each earlier version added.
+The first tagged version. What each version added:
+
+- 0.5: `include` in the manifest, project targets, one adapter file per tool, a package that npm can install, Codex marketplaces, `capture` and `secret`
+- 0.4: skills all Codex profiles share, safer writes when another program changes the file, journal with `history` and `restore`, `release`, `prune` and `--only`
+- 0.3: secret references, observe mode, `toggle`, the Herdr panel, a lock for writers, `adopt` and `agent extract`
+- 0.2: commands, agents, hooks, MCP servers, plugins and marketplaces
+- 0.1: skills and instructions, with `import`, `plan`, `apply` and `status`

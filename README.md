@@ -1,74 +1,94 @@
-# Agent Loadout (`agent-loadout`)
+# Agent Loadout
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/andyhung0723/agent-loadout/actions/workflows/ci.yml/badge.svg)](https://github.com/andyhung0723/agent-loadout/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%3E%3D24-green.svg)](<>)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-lightgrey.svg)](<>)
 
-用**一份宣告式 manifest** 管理每個 Claude Code / Codex 帳號（profile）要載入哪些 Skills、Agents、Hooks、MCP Servers 與 Plugins。
-一份 `loadout.toml` 同時驅動多個 target（`~/.claude`、`~/.claude-work`、`~/.codex`、`~/.codex-work`…），從此不用再手動在各個設定檔之間複製貼上。
+English | [繁體中文](README.zh-TW.md)
 
----
+Agent Loadout decides which skills, agents, hooks, MCP servers and plugins each of your Claude Code and Codex accounts loads.
 
-## 🌟 核心概念 (How It Works)
+List everything once in `loadout.toml` and say where each item goes. `loadout plan` shows what would change, and `loadout apply` makes the links and settings match. It replaces or removes only what it manages, and most changes can be undone one by one.
 
+```mermaid
+flowchart LR
+  manifest["loadout.toml<br/>what goes where"] --> plan["loadout plan"] --> look(["You look at the changes"]) --> apply["loadout apply"]
+  apply --> claude["~/.claude"]
+  apply --> work["~/.claude-work"]
+  apply --> codex["~/.codex"]
+
+  classDef stop fill:#ffe3dc,stroke:#c2412d,color:#5a1b10
+  class look stop
 ```
-loadout.toml ──▶ units (resource × target) ──plan──▶ actions ──apply──▶ symlinks / files / config patches
-                                                  ▲                          │
-                                   state.json (what loadout owns) ◀──────────┘
-```
 
-- **Resource × Target = Unit**：manifest 裡每個資源（例如一個 skill）對每個 target（例如 `~/.claude-work`）展開成一個 unit，各自決定要建立、取代、移除或保持不動。
-- **只動自己擁有的東西**：`state.json` 記錄哪些 unit 是 loadout 放上去的。不在紀錄裡的既有設定一律視為衝突、原封不動。
-- **先 `plan` 再 `apply`**：跟 Terraform 一樣，先看會改什麼，再實際套用。每次寫入都有備份與 journal，可以逐筆 `restore`。
+## What you want, and what to run
 
----
+| You want to                                        | Run                                                             |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| Start with the setup you already have              | `loadout import --write`, see [First run](#first-run)           |
+| See what is on in which account                    | `loadout status`                                                |
+| Turn a skill off in one account                    | `loadout toggle skill:code-review codex-work off`               |
+| Keep an MCP server you added with `claude mcp add` | `loadout capture mcp:github claude`                             |
+| Undo the last change                               | `loadout restore latest`                                        |
+| Give a whole team the same skills and hooks        | A shared [project target](#projects), committed with their repo |
+| Stop managing something, but keep it               | `loadout release skill:code-review`                             |
 
-## 📦 安裝說明 (Installation)
+### What it manages
 
-需求：**Node >= 24**（直接執行 TypeScript 原始碼，開發時不用 build）與 pnpm。
-主要平台是 macOS：`${keychain:…}` secrets 需要系統的 `security` 指令；其餘功能 Linux 也能用（CI 兩個平台都跑）。
+| Kind           | In Claude Code                                 | In Codex                           | How                  |
+| -------------- | ---------------------------------------------- | ---------------------------------- | -------------------- |
+| `instructions` | `CLAUDE.md`                                    | `AGENTS.md`                        | Link                 |
+| `skill`        | `skills/<name>`                                | `skills/<name>`                    | Link                 |
+| `command`      | `commands/<name>.md`                           | Not supported                      | Link                 |
+| `agent`        | `agents/<name>.md`                             | `agents/<name>.toml`               | Generated file       |
+| `hook`         | `settings.json` → `hooks.<Event>[]`            | `hooks.json` → `hooks.<Event>[]`   | One item in the list |
+| `mcp`          | `.claude.json` → `mcpServers.<name>`           | `config.toml` → `[mcp_servers.x]`  | One key or table     |
+| `plugin`       | `settings.json` → `enabledPlugins.<id>`        | `config.toml` → `[plugins."id"]`   | One key or table     |
+| `marketplace`  | `settings.json` → `extraKnownMarketplaces.<n>` | `config.toml` → `[marketplaces.x]` | One key or table     |
+
+Model, theme, permissions and other general settings are left to each tool. Another CLI can be added as one adapter file, see [Adding a tool](AGENTS.md#adding-a-tool).
+
+## Requirements
+
+- Node 24 or later, and pnpm
+- macOS or Linux. Keeping secrets in the keychain works only on macOS. On Linux, use environment variables
+
+It is used day to day on macOS. On Linux only the automated tests run.
+
+## Install
 
 ```bash
-git clone https://github.com/andyhung0723/agent-loadout.git
-cd agent-loadout
+git clone https://github.com/andyhung0723/agent-loadout.git && cd agent-loadout
 pnpm install
-pnpm add -g "link:$PWD"     # 把 `loadout` 放進 PATH，指向這個 checkout
+pnpm add -g "link:$PWD"     # puts `loadout` on your PATH, pointing at this folder
 loadout help
 ```
 
-- 更新：`git pull` 後再跑一次 `pnpm install`，指令會直接使用最新原始碼。更新前先看 [CHANGELOG](CHANGELOG.md) 裡標 **Action needed** 的項目。
-- 移除：`pnpm remove -g agent-loadout`。
-- 沒有設定 pnpm global 時，用 symlink 也可以：`ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`。
+If pnpm has no global folder set up, a link works too: `ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`.
 
-> ⚠️ **不要用 `npm install agent-loadout` 或 `npx agent-loadout`**：npm 上的同名套件是別人的，和這個專案無關。
+> [!WARNING]
+> Don't run `npm install agent-loadout` or `npx agent-loadout`. The npm package with that name belongs to someone else. This project is not on npm.
 
-> **尚未發布到 npm**，但打包流程已就緒。Node 拒絕對 `node_modules` 底下的檔案做 type stripping（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），所以 `prepack` 會把 `src/` 編譯到 `dist/`，bin 在 `node_modules` 底下時改跑 `dist/`。`pnpm smoke:pack`（CI 也會跑）會打包 tarball、用 npm 裝進暫存專案，再對暫存 HOME 跑一輪 `import` → `plan` → `apply` → `status`。
+## First run
 
----
-
-## 🚀 快速開始 (First Run)
-
-第一次使用時，先讓 loadout「接收」現有設定，**不會改動任何東西**：
+Let loadout read the setup you already have. The first `apply` only records it:
 
 ```bash
-loadout import               # 預覽：從所有 ~/.claude* / ~/.codex* 推導出 manifest
-loadout import --write       # 寫入 ~/.config/agent-loadout/loadout.toml（secrets 自動轉存 keychain）
-loadout plan                 # 應該只列出 "adopt"：只記錄現況，不做任何變更
-loadout apply                # 正式接管；之後改 manifest 或用 toggle 切換即可
+loadout import               # preview: a manifest made from every ~/.claude* and ~/.codex* folder
+loadout import --write       # writes the manifest, and on macOS stores the secrets it found in the keychain
+loadout plan                 # should list only "adopt": record it, change nothing
+loadout apply                # from here on, edit the manifest or use toggle
 ```
 
-預設路徑：
+On Linux, `import` turns secrets into environment variables and lists the ones to export before you run `plan`. Either way, read the manifest before you commit it, see [What `import` finds](#what-import-finds).
 
-| 檔案           | 預設位置                                      | 覆寫方式                           |
-| -------------- | --------------------------------------------- | ---------------------------------- |
-| Manifest       | `~/.config/agent-loadout/loadout.toml`        | `--manifest` 或 `LOADOUT_MANIFEST` |
-| State          | `~/.local/state/agent-loadout/state.json`     | `--state` 或 `LOADOUT_STATE`       |
-| 備份與 journal | `~/.local/state/agent-loadout/backups/<run>/` | 跟著 state 的位置                  |
+| File                | Where                                         | Change it with                     |
+| ------------------- | --------------------------------------------- | ---------------------------------- |
+| Manifest            | `~/.config/agent-loadout/loadout.toml`        | `--manifest` or `LOADOUT_MANIFEST` |
+| State               | `~/.local/state/agent-loadout/state.json`     | `--state` or `LOADOUT_STATE`       |
+| Backups and journal | `~/.local/state/agent-loadout/backups/<run>/` | Always next to the state file      |
 
-### 先在隔離環境試
+### Try it without touching your accounts
 
-只換 `--manifest` 和 `--state` **不夠**：manifest 裡的 `~/.claude` 仍然是你真的帳號，keychain 也是真的那一個。要連 `HOME` 一起換。下面整段可以直接貼上：
+Changing only `--manifest` and `--state` is **not enough**: `~/.claude` in the manifest is still your real account, and the keychain is still your real one. Replace `HOME` too. You can paste this whole block:
 
 ```bash
 SANDBOX="$(mktemp -d)"
@@ -91,115 +111,102 @@ sandbox() {
 }
 
 sandbox plan     # create skill:hello → claude
-sandbox apply    # 只會寫進 $SANDBOX
+sandbox apply    # writes only inside $SANDBOX
 ```
 
-`LOADOUT_KEYCHAIN_FILE` 讓 secrets 改存在那個 JSON 檔，不碰系統的 keychain。值在裡面是明碼，只能放假的。
+`LOADOUT_KEYCHAIN_FILE` keeps secrets in that JSON file instead of the system keychain. They are plain text there, so use only made-up ones.
 
----
+## Update and uninstall
 
-## ⌨️ 指令速查 (Command Reference)
-
-### 日常操作
-
-| 指令                                         | 說明                                                     |
-| :------------------------------------------- | :------------------------------------------------------- |
-| `loadout status [--json]`                    | 顯示 resource × target 矩陣（JSON 供 herdr mod 使用）    |
-| `loadout plan`                               | 只預覽，列出 apply 會做的變更（有東西被擋下時 exit 2）   |
-| `loadout apply`                              | 讓所有 target 對齊 manifest；import 後的第一次只會 adopt |
-| `loadout toggle <resource> <target> on\|off` | 針對單一帳號開關某個資源，只套用這一個資源               |
-| `loadout history`                            | 列出有 journal 的執行紀錄，新的在前                      |
-| `loadout restore <run>\|latest`              | 逐筆復原某次執行                                         |
+### Update
 
 ```bash
-loadout toggle ddd-discovery claude-work on    # 在 claude-work 開啟
-loadout toggle skill:code-review codex-work off --no-apply   # 只改 manifest，不套用
-loadout apply --only mcp:context7 --only 'hook:*@codex'      # 只套用這些，其餘保持 pending
-loadout restore latest --only mcp:zhtw@codex --dry-run
+git pull && pnpm install     # in the folder you cloned
+loadout plan
 ```
 
-`apply`、`toggle`、`release`、`import --write`、`capture`、`adopt`、`restore`、`prune` 都接受 `--dry-run`：只列出會做什麼，檔案和 keychain 都不變。指令不認得的選項和多打的參數會直接報錯（exit 64），什麼都不寫。
+Read the items marked **Action needed** in the [changelog](CHANGELOG.md) first. `main` is the newest version. To stay on a release, check out its tag, for example `git checkout v0.6.0`.
 
-### 接管既有設定 (Bringing Things Under Management)
+### Uninstall
 
-| 指令                                                | 用途                                                                                                            |
-| :-------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
-| `loadout status --unmanaged`                        | 同時列出 manifest 沒涵蓋的項目                                                                                  |
-| `loadout adopt <path> --into <dir>`                 | 把 profile 裡的實體 skill 目錄（或 Claude command 檔）搬到來源資料夾、連結回去並寫進 manifest                   |
-| `loadout capture <kind>:<name> <target>`            | 接管工具自己裝的 hook / MCP / plugin / marketplace（例如 `claude mcp add`、`/plugin install`、`codex mcp add`） |
-| `loadout agent extract <name> --out <file> [--add]` | 從既有的 `.md` / `.toml` 產生中性 agent 原始檔                                                                  |
+1. **Decide what happens to your setup.** If you do nothing, everything stays and keeps working, as long as you keep the folders the links point to. To take out what loadout manages, delete the resources from the manifest, leave the `[targets.*]` parts, and run `loadout plan` and `loadout apply`. That includes items you already had before `import`. To keep one of them, run `loadout release <resource>` first.
+2. **Remove the command:** `pnpm remove -g agent-loadout`, or delete the link you made.
+3. **Delete its files:** `~/.config/agent-loadout` and `~/.local/state/agent-loadout`. The second one holds the backups, which can contain secrets. After that you can't restore anything.
+4. **Clean up the keychain (macOS):** search for `agent-loadout` in Keychain Access and delete the entries. Your tools have their own copy of the values.
 
-- **`adopt`**：其他 profile 裡若有內容完全相同的副本，會移到備份資料夾並連到同一份來源；內容不同則拒絕。
-- **`capture`**：把線上的定義轉成 manifest entry（secrets 跟 `import` 一樣轉成 reference），再只套用這一筆，也就是只記錄擁有權。manifest 已有完全相同的 entry 時，只把 target 加進它的 `to`；內容不同則拒絕。keychain 名稱已存了別的值也會拒絕。Skills 與 commands 請用 `adopt`，agents 請用 `agent extract`。
-- **`agent extract`**：會回報哪些 profile 能逐位元組重現，這些 profile 會直接 adopt、不重寫。
+Then delete the folder you cloned.
 
-### 放手與清理 (Letting Go)
+## Use
 
-| 指令                                                       | 用途                                                                  |
-| :--------------------------------------------------------- | :-------------------------------------------------------------------- |
-| `loadout toggle … off`                                     | **刪除** loadout 放上去的東西                                         |
-| `loadout release <resource> [<target>…]`                   | **保留檔案**、停止管理：從 `to` 移除並忘記擁有權（預設：所有 target） |
-| `loadout prune [--keep N] [--older-than DAYS] [--dry-run]` | 手動清理超出保留策略的舊執行紀錄                                      |
+### Everyday commands
 
-`release` 後，symlink 或設定值會留著變成 unmanaged 項目（`status --unmanaged` 看得到），適合交還給手動管理或其他工具。它跟其他寫入一樣有 journal，`restore` 可以把擁有權拿回來。
-
-**`toggle` 的運作方式**：只改 manifest 裡該 entry 的 `to` 那一行（保留註解與排版），並用最小變動達成要求，例如 `["*"]` 變成 `["*", "!codex-work"]`，再開回來時會把排除項移掉。接著**只套用這一個資源**，不會把 manifest 其他還沒套用的修改一起帶進去。
-
-> **提示**：skills、MCP servers 與 hooks 都在 session 啟動時載入，toggle 之後要重開目標帳號的 session。
-
-### Secrets
+| Command                                      | What it does                                                          |
+| -------------------------------------------- | --------------------------------------------------------------------- |
+| `loadout status [--json]`                    | Shows every resource and account in a table                           |
+| `loadout plan`                               | Shows what `apply` would change. Exits with 2 if something is blocked |
+| `loadout apply`                              | Makes every target match the manifest                                 |
+| `loadout toggle <resource> <target> on\|off` | Turns one resource on or off for one target, and applies only that    |
+| `loadout history`                            | Lists earlier runs, newest first                                      |
+| `loadout restore <run>\|latest`              | Undoes a run, item by item                                            |
 
 ```bash
-pbpaste | loadout secret set github     # → ${keychain:agent-loadout/github}
-loadout secret check github             # exit 0 存在 / 2 不存在；永遠不印出值
+loadout toggle code-review claude-work on
+loadout toggle skill:code-review codex-work off --no-apply   # edits the manifest only
+loadout apply --only mcp:context7 --only 'hook:*@codex'      # applies these, leaves the rest pending
+loadout restore latest --only mcp:context7@codex --dry-run
 ```
 
-### `--only` 選擇器
+- **Restart the session:** skills, MCP servers and hooks load when a session starts, so open a new one in that account after a change.
+- **`toggle` changes one line:** it edits `to` in the manifest and keeps your comments. For example, `["*"]` becomes `["*", "!codex-work"]`, and turning it on again removes the exception. Other edits you haven't applied stay pending.
+- **`--dry-run` never writes:** every command that writes accepts it, except `agent extract` and `secret set`. An option the command doesn't know, or an extra argument, is an error and writes nothing.
 
-`--only <resource>[@<target>]` 可重複指定（OR 邏輯），適用於 `plan`、`apply` 與 `restore`。
-`<resource>` 可以是 `kind:name`、單純的 name、`kind:*` 或 `*`。id 本身含 `@` 的資源（例如 `plugin:x@market`）可直接指定，要限定 target 時接在最後一個 `@` 之後（`plugin:x@market@claude`）。**選擇器沒有命中任何東西時會報錯**（exit 64），打錯字不會被當成成功的 no-op。
+`status` uses these symbols:
 
-### Exit Codes
-
-| Code | 意義                            |
-| :--- | :------------------------------ |
-| `0`  | 成功                            |
-| `1`  | 設定檔或 state 格式錯誤         |
-| `2`  | 被擋下（conflict / unresolved） |
-| `64` | 用法錯誤（含 `--only` 沒命中）  |
-| `65` | Manifest 錯誤                   |
-| `75` | 被其他寫入程序鎖住              |
-
----
-
-## 🧩 支援的資源類型 (What It Manages)
-
-| Kind           | Claude target                                  | Codex target                       | Driver             |
-| :------------- | :--------------------------------------------- | :--------------------------------- | :----------------- |
-| `instructions` | `CLAUDE.md`                                    | `AGENTS.md`                        | symlink            |
-| `skill`        | `skills/<name>`                                | `skills/<name>`                    | symlink            |
-| `command`      | `commands/<name>.md`                           | 不支援                             | symlink            |
-| `agent`        | `agents/<name>.md`                             | `agents/<name>.toml`               | 產生的檔案         |
-| `hook`         | `settings.json` → `hooks.<Event>[]`            | `hooks.json` → `hooks.<Event>[]`   | 擁有的陣列項目     |
-| `mcp`          | `.claude.json` → `mcpServers.<name>`           | `config.toml` → `[mcp_servers.x]`  | 擁有的 key / table |
-| `plugin`       | `settings.json` → `enabledPlugins.<id>`        | `config.toml` → `[plugins."id"]`   | 擁有的 key / table |
-| `marketplace`  | `settings.json` → `extraKnownMarketplaces.<n>` | `config.toml` → `[marketplaces.x]` | 擁有的 key / table |
-
-Claude Code 與 Codex 是內建的 adapter（`src/tools/`）。要支援其他 CLI agent，只要新增一個 adapter 檔案（見 `AGENTS.md` 的「Adding a tool」）。
-
-### Status 圖例
-
-```
+```text
 ✓ in place  + pending  ! conflict  ✗ unresolved  ○ observed  ◌ absent  ↥ inherited (shared layer)  · off  - unsupported
 ```
 
----
+### Take over what is already there
 
-## 📝 Manifest 寫法 (Manifest)
+| Command                                             | Use it for                                                                                                                         |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `loadout status --unmanaged`                        | Also list what the manifest doesn't cover                                                                                          |
+| `loadout adopt <path> --into <dir>`                 | Move a real skill folder or Claude command file out of an account into your own folder, link it back and add it to the manifest    |
+| `loadout capture <kind>:<name> <target>`            | Add a hook, MCP server, plugin or marketplace that a tool installed itself, for example with `claude mcp add` or `/plugin install` |
+| `loadout agent extract <name> --out <file> [--add]` | Make one shared agent file from an existing `.md` or `.toml`. `--add` also adds it to the manifest                                 |
+
+- **`adopt`** links other accounts to the same folder if their copy is identical, and moves that copy to the backups. If a copy is different, it stops.
+- **`capture`** turns secrets into references like `import` does, then records only that item. If the manifest already has the same item, it just adds the target. If the content is different, or the keychain has another value under that name, it stops.
+- **`agent extract`** tells you which accounts the shared file reproduces exactly. Those are taken over without being rewritten.
+
+### Stop managing, or remove
+
+| Command                                                    | What happens                                                                         |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `loadout toggle … off`                                     | **Deletes** what loadout put there                                                   |
+| `loadout release <resource> [<target>…]`                   | **Keeps** it and stops managing it, on every target unless you name some             |
+| `loadout prune [--keep N] [--older-than DAYS] [--dry-run]` | Deletes old backups now, see [How long backups are kept](#how-long-backups-are-kept) |
+
+### Work on part of it with `--only`
+
+`--only <resource>[@<target>]` works with `plan`, `apply` and `restore`, and you can repeat it. The resource is `kind:name`, a name, `kind:*` or `*`. Names that contain `@`, such as `plugin:x@market`, work as they are, and the target follows the last `@`: `plugin:x@market@claude`. If nothing matches, it is an error, so a typo can't look like success.
+
+### Exit codes
+
+| Code | Meaning                                                 |
+| ---- | ------------------------------------------------------- |
+| `0`  | Done                                                    |
+| `1`  | A settings file or `state.json` can't be read           |
+| `2`  | Something is blocked, unresolved or failed              |
+| `64` | Wrong usage, including an `--only` that matches nothing |
+| `65` | The manifest has an error                               |
+| `75` | Another loadout command is writing                      |
+
+## Manifest
 
 ```toml
 [targets.claude-work]
-tool = "claude"            # claude | codex
+tool = "claude"            # claude or codex
 dir = "~/.claude-work"
 tags = ["work"]
 
@@ -209,11 +216,11 @@ dir = "~/.codex-work"
 tags = ["work"]
 
 [sources]
-toolkit = "~/Workspace/my-toolkit/skills"
+toolkit = "~/my-toolkit/skills"
 
 [[skill]]
 name = "code-review"
-from = "toolkit"           # 或：path = "~/abs/path"
+from = "toolkit"           # or: path = "~/my-toolkit/skills/code-review"
 to = ["*", "!codex-work"]
 
 [[hook]]
@@ -222,14 +229,14 @@ events = ["PreToolUse", "PostToolUse"]
 matcher = "Bash"
 command = "~/.atuin/bin/atuin hook claude-code"
 to = ["*"]
-[hook.codex]               # 依工具覆寫，合併到基本定義之上
+[hook.codex]               # replaces these fields for one tool
 matcher = "^Bash$"
 command = "~/.atuin/bin/atuin hook codex"
 
 [[mcp]]
-name = "zhtw"
-command = "~/.local/bin/zhtw-mcp"   # 或：url = "...", headers = { ... }
-env = { ZHTW_NO_NETWORK = "1" }
+name = "notes"
+command = "~/.local/bin/notes-mcp"   # or: url = "...", headers = { ... }
+env = { NOTES_OFFLINE = "1" }
 to = ["tag:work"]
 
 [[plugin]]
@@ -237,262 +244,246 @@ name = "figma@claude-plugins-official"
 enabled = true
 to = ["tool:claude"]
 
-[[marketplace]]
-name = "hub-work"
-key = "hub"                # 設定檔裡的 key，需要跟 name 不同時才填（預設等於 name）
+[[marketplace]]            # Claude format: a source table
+name = "hub-claude"
+key = "hub"                # the name in the settings file, if it differs from name
 source = { source = "github", repo = "org/hub" }
 to = ["claude-work"]
 
-[[marketplace]]            # Codex 格式：source_type + source（字串）
+[[marketplace]]            # Codex format: source_type and source
 name = "hub-codex"
 key = "hub"
-source_type = "git"        # git | local（local 為路徑，會展開 "~/"）
+source_type = "git"        # git or local
 source = "https://github.com/org/hub.git"
-ref = "main"               # 選填，sparse_paths = ["…"] 也是
+ref = "main"               # optional, and so is sparse_paths = ["…"]
 to = ["tool:codex"]
 ```
 
-### 選擇器 (Selectors)
+### Where an item goes
 
-| 寫法          | 選到                        |
-| :------------ | :-------------------------- |
-| `*`           | 所有 profile target         |
-| `<target>`    | 指定名稱的 target           |
-| `tag:<tag>`   | 帶有該 tag 的 target        |
-| `tool:<tool>` | 該工具的所有 profile target |
-| `!…`          | 排除（前綴）                |
+| In `to`       | Selects                    |
+| ------------- | -------------------------- |
+| `*`           | Every account              |
+| `<target>`    | The target with that name  |
+| `tag:<tag>`   | Targets with that tag      |
+| `tool:<tool>` | Every account of that tool |
+| `!…`          | Leaves these out           |
 
-- `to = []`：資源留在目錄裡，但所有地方都關閉。
-- `path`、`dir`、`command` 開頭的 `~/` 會自動展開。
+`to = []` keeps the item in the manifest and turns it off everywhere. `~/` works at the start of a `path`, `dir` or `command`.
 
-### Marketplace 格式
+### Skills, commands, agents and instructions
 
-Marketplace 用某一個工具自己的格式撰寫，格式決定它能套用到哪裡：`source = { … }` table 是 Claude 格式，`source_type` + `source` 是 Codex 格式；其他 target 會顯示 `n/a`。
-Codex 只讀設定檔，所以當 Git marketplace 還沒 clone、或啟用的 plugin 還沒安裝時，`plan` 會提出警告並附上要執行的指令（`codex plugin marketplace upgrade`、`codex plugin add <id>`）。Codex app 自己解開的 marketplace 會以 `mode = "observe"` 匯入。
+These four come from your own files. Give a `path`, or for all but `instructions` a `from` that names a folder in `[sources]`:
 
-### 只觀察不管理 (Observe Mode)
+```toml
+[[command]]
+name = "standup"
+path = "~/my-toolkit/commands/standup.md"
+to = ["tool:claude"]
+
+[[agent]]
+name = "task-worker"
+path = "~/my-toolkit/agents/task-worker.md"
+to = ["*"]
+
+[[instructions]]
+name = "personal"
+path = "~/my-toolkit/personal.md"
+to = ["*"]
+```
+
+One agent file produces both formats. `name` and `description` are shared, other top-level keys go only to Claude, and the `claude:` and `codex:` parts go only to that tool. The text becomes the prompt in Claude and `developer_instructions` in Codex:
+
+```markdown
+---
+name: task-worker
+description: Carries out one clearly defined task.
+claude:
+  model: sonnet
+codex:
+  model_reasoning_effort: high
+---
+
+Do only the task you were given.
+```
+
+### Marketplaces
+
+The format decides which tool a marketplace can go to. In the other tool, it shows as `n/a`.
+
+Codex doesn't download anything when its settings change. If a marketplace or plugin still has to be fetched, `plan` shows the command to run: `codex plugin marketplace upgrade` or `codex plugin add <id>`.
+
+### Watch without managing
 
 ```toml
 [[mcp]]
 name = "node_repl"
 command = "/Applications/ChatGPT.app/node_repl"
-mode = "observe"           # manage（預設）| observe
+mode = "observe"           # the default is "manage"
 to = ["tool:codex"]
 ```
 
-- `observe` 的資源**永遠不寫入**，即使設定不存在或已經偏移，只在 `status` 顯示 `○ observed` / `◌ absent`。
-- 把已擁有的資源切成 `observe` 會釋放擁有權，但**不刪除**任何東西。
-- `import` 會自動把 app 內建的 MCP servers 與 plugins 標成 `observe`，因為它們會隨 app 更新變動。
+loadout never writes an `observe` item, and `status` shows whether it is there. Use it for what an app installs and updates itself. `import` marks what comes with an app this way. Changing an item to `observe` stops managing it and deletes nothing.
 
-### 拆分 Manifest (Include)
+### Split the manifest
 
 ```toml
-include = ["~/agent-config/work.toml", "./mcp.toml"]   # 任何 manifest 檔的最上層
+include = ["~/agent-config/work.toml", "./mcp.toml"]
 ```
 
-- 被 include 的檔案跟 root 一樣可以放 targets、sources 與 resources，全部合併成同一份 manifest，所以選擇器可以指到別的檔案定義的 target。
-- 相對路徑以 include 它的檔案所在資料夾為基準；可以巢狀 include；同一個檔案只讀一次；循環 include 會報錯。
-- 名稱跨檔案必須唯一（錯誤訊息會標出檔名）。`[shared]` 與 `[backups]` 只能放在 root。
-- `toggle`、`release`、`adopt` 會修改**定義該資源的那個檔案**（`adopt` 新增的 entry 一律加在 root），`restore` 也會還原那個檔案。
+- Included files can hold targets, sources and resources, and everything is read as one manifest. For example, keep your own part in a personal repo and include a work part from a company repo.
+- Relative paths start from the file that has the `include`. Included files can include others.
+- Names have to be unique across files. `[shared]` and `[backups]` are only allowed in the main file.
+- `toggle`, `release` and `restore` edit the file an item is in. `adopt` and `capture` add new items to the main file.
 
-> **典型拆法**：root 與個人設定放在個人 repo，再 `include` 一份放在公司 repo 的工作設定。
+### Projects
 
-### 專案 Target (Project Targets)
-
-Target 也可以是一個 repository，而不是 profile 資料夾：
+A target can also be a repo instead of an account:
 
 ```toml
 [targets.web]
 tool = "claude"
-dir = "~/Workspace/web"
+dir = "~/code/web"
 scope = "project"
-visibility = "local"       # 預設；或 "shared"
-profile = "claude-work"    # 只有 local Claude 需要：MCP servers 存在哪個 profile 的 .claude.json
+visibility = "local"       # the default, or "shared"
+profile = "claude-work"    # local Claude only: the account whose .claude.json keeps the MCP servers
 ```
 
-| Kind                        | Claude · local                                | Claude · shared         | Codex · local    | Codex · shared                                                 |
-| :-------------------------- | :-------------------------------------------- | :---------------------- | :--------------- | :------------------------------------------------------------- |
-| instructions                | `CLAUDE.local.md`（link）                     | `CLAUDE.md`（copy）     | –                | `AGENTS.md`（copy）                                            |
-| skill                       | `.claude/skills/<name>`（link）               | 同路徑（copy）          | `.agents/skills` | `.agents/skills`（copy）                                       |
-| command                     | `.claude/commands/<name>.md`（link）          | 同路徑（copy）          | –                | –                                                              |
-| agent                       | `.claude/agents/<name>.md`                    | 同路徑                  | –                | –                                                              |
-| hook / plugin / marketplace | `.claude/settings.local.json`                 | `.claude/settings.json` | –                | `.codex/hooks.json` · `.codex/config.toml`（不含 marketplace） |
-| mcp                         | profile 的 `.claude.json` → `projects[<dir>]` | `.mcp.json`             | –                | `.codex/config.toml`                                           |
+| Kind                      | Claude, local                                    | Claude, shared          | Codex, local     | Codex, shared                                              |
+| ------------------------- | ------------------------------------------------ | ----------------------- | ---------------- | ---------------------------------------------------------- |
+| instructions              | `CLAUDE.local.md`                                | `CLAUDE.md`             | –                | `AGENTS.md`                                                |
+| skill                     | `.claude/skills/<name>`                          | Same                    | `.agents/skills` | `.agents/skills`                                           |
+| command                   | `.claude/commands/<name>.md`                     | Same                    | –                | –                                                          |
+| agent                     | `.claude/agents/<name>.md`                       | Same                    | –                | –                                                          |
+| hook, plugin, marketplace | `.claude/settings.local.json`                    | `.claude/settings.json` | –                | `.codex/hooks.json`, `.codex/config.toml`, no marketplaces |
+| mcp                       | The account's `.claude.json` → `projects[<dir>]` | `.mcp.json`             | –                | `.codex/config.toml`                                       |
 
-- **local**：只寫留在本機的東西。repository 內的 link 與產生的檔案會加進 `.git/info/exclude`，`git status` 保持乾淨。`dir` 可以是一般 checkout、worktree、submodule，或 repository 裡的子資料夾。worktree 和主目錄共用同一份排除規則，所以規則只有在兩個條件都成立時才會刪：是 loadout 加的，而且它藏的檔案在每個 checkout 都不在了。例如移除最後一個 hook 後 `settings.local.json` 還在，規則就會留著。`.git` 指到不存在的位置，或那個 repository 沒有登記這個資料夾時（例如用 `--separate-git-dir` 建的），那一項會標成 `unresolved`、不寫入。Codex 在 repository 裡沒有個人層，所以只有 skills 適用。
-- **shared**：寫入會 commit 的檔案，給整個團隊用。Skills、commands 與 instructions 用**複製**（指向你 home 的 link 對其他人來說是斷的），並以內容比對；隊友改過的副本視為衝突。值裡**不能有已解析的 secret**：寫 `$${env:NAME}` 會輸出 `${NAME}`，由 Claude Code 自己展開。`restore` 不會復原複製的檔案，請用 git。
-- **不會意外外洩**：`*` 與 `tool:` 只選 profile。專案 target 只能用名稱或你給它的 tag 選到，新增專案 target 不會把所有 `["*"]` 資源拉進 repository。
-- Codex 要等你信任該專案後才會載入 repository 的 `.codex/` 層。標 `–` 的格子沒有官方文件記載的位置，因此不支援，不做猜測。
+- **Local is only for you.** Files are linked or generated, and hidden from git with `.git/info/exclude`. This works in a normal checkout, a worktree, a submodule or a subfolder. If loadout can't tell where git keeps that file, for example after `git init --separate-git-dir`, the item is `unresolved` and nothing is written. loadout removes a rule only if it added that rule itself and the file it hides is gone from every checkout.
+- **Shared is for the team, and gets committed.** Files are copied, because a link into your home folder would be broken for everyone else. A copy that a teammate changed is a conflict. It can't contain the value of a secret: write `$${env:NAME}`, which comes out as `${NAME}` for Claude Code to fill in. To undo a copied file, use git.
+- **A project never gets your personal items by accident.** `*` and `tool:` select only accounts. Name the project, or a tag you gave it.
+- **Codex loads `.codex/` in a repo only after you trust the project.** Cells marked – have no documented place, so they are not supported.
 
-### Agents
+### Skills every Codex account shares
 
-一份中性的 Markdown 原始檔同時產出兩種格式。`name` / `description` 共用，其他最上層 key 只給 Claude，`claude:` / `codex:` 區塊則各自套用。內文會變成 Claude 的 prompt 與 Codex 的 `developer_instructions`。
+Codex loads skills from the account's own `skills` folder, and also from `~/.agents/skills`, which every Codex account reads (checked with codex-cli 0.167). A skill in the second folder can't be turned off for one account.
 
-```markdown
----
-name: task-worker
-description: 處理範圍明確的執行型任務。
-claude:
-  model: claude-sonnet-5-5
-  effort: medium
-codex:
-  model: gpt-6.1-sol
-  model_reasoning_effort: xhigh
----
-
-只處理主 Agent 明確委派的任務。
-```
-
-### 共用層 (Codex Shared Layers)
-
-Codex 從兩個地方載入 skills：profile 自己的 `$CODEX_HOME/skills`，以及**所有** Codex profile 都會載入的 `~/.agents/skills`（在 codex-cli 0.167 上，從注入 session 的 skill 清單驗證過）。所以「依帳號開關」只對連結到 `$CODEX_HOME/skills` 的 skill 有效。
-
-- `status` 會把共用資料夾裡的 skill，在沒有明確啟用它的每個 Codex target 上標成 `↥ inherited`；若某個 profile 又另外啟用，會警告重複載入。
-- 對 inherited 格子 `toggle … off` 會被拒絕並附提示；`toggle … on` 會回報已經是開的。
-- `status --unmanaged` 會列出 manifest 沒提到的共用 skill。
-- `~/.agents/skills` 只放每個 Codex profile 都該有的 skill。要改資料夾清單：
+`status` marks those skills with `↥ inherited`, and `toggle … off` refuses with an explanation. If an account also has its own copy, you get a warning that it loads twice. Put only skills that every Codex account should have there. To use other folders:
 
 ```toml
 [shared]
 codex_skills = ["~/.agents/skills"]
 ```
 
----
+## Secrets
 
-## 🔐 Secrets 管理 (Secrets)
-
-`hook`、`mcp`、`plugin` 與 `marketplace` 的字串值可以引用 secret，manifest 因此可以安心放進 git：
+Text values of a `hook`, `mcp`, `plugin` or `marketplace` can refer to a secret, so the manifest itself doesn't have to contain it:
 
 ```toml
 [[mcp]]
 name = "context7"
 command = "npx"
-args = ["-y", "@upstash/context7-mcp", "--api-key", "${keychain:context7}"]
-headers = { Authorization = "Bearer ${env:GITHUB_TOKEN}" }
+args = ["-y", "@upstash/context7-mcp", "--api-key", "${keychain:agent-loadout/context7}"]
 to = ["*"]
 ```
 
-| Reference         | 來源                                                           |
-| :---------------- | :------------------------------------------------------------- |
-| `${env:NAME}`     | `loadout` 程序的環境變數                                       |
-| `${keychain:svc}` | macOS Keychain（`… \| loadout secret set svc`，從 stdin 讀入） |
-| `$${env:NAME}`    | 跳脫：寫出字面上的 `${env:NAME}`                               |
+| Reference            | Where the value comes from                                 |
+| -------------------- | ---------------------------------------------------------- |
+| `${keychain:<name>}` | The macOS keychain                                         |
+| `${env:NAME}`        | An environment variable in the shell where you run loadout |
+| `$${env:NAME}`       | Nowhere: this writes the text `${env:NAME}`                |
 
-- Secrets 在 plan / apply 時解析，寫進目標設定檔讓工具讀取。**永遠不會出現在 `state.json`**（只存 SHA-256 指紋）、plan 輸出或 JSON 輸出。
-- 無法解析的 reference 會把 unit 標成 `unresolved`，什麼都不寫。
-- 輪替 secret 會顯示為 `replace`。
+- **`apply` writes the real value as plain text into the tool's own settings file,** because that is where Claude Code and Codex read it. `state.json` and the output of `plan`, `status` and `apply` never contain it.
+- If a reference has no value, the item is `unresolved` and nothing is written. When the value changes, `plan` shows `replace`.
+- Prefer the keychain. An environment variable has to be exported in every shell that runs `apply`, which is easy to forget when a panel or script runs it.
 
-### Import 自動轉換
+### Add a secret
 
-`loadout import` 會掃描 MCP servers、hooks 與 marketplaces 寫出的字串（args、env、headers、URL query、hook 指令），把 secret 換成 reference。偵測看的是**值本身**，不只是 key：
+```bash
+pbpaste | loadout secret set context7     # stores it, prints ${keychain:agent-loadout/context7}
+loadout secret check context7             # exits with 0 if it is there, 2 if not. Never prints the value
+```
 
-- 任何位置的已知 token 格式（`sk-…`、`ghp_…`、`ctx7sk-…`、JWT…）
-- secret 名稱 key 底下的不透明值、旗標（`--api-key x`、`--token=x`）、`Authorization` / `Bearer` 與 query 參數
-- 同一個值用在多處只會產生一個 reference
-- 一個字串裡有好幾個 secret、混著 `${變數}`、經過網址編碼，或寫在指令、連線字串和標頭裡，都會逐一換掉，其餘文字不變
-- 值本身就是 `$變數`、`$(指令)`、檔案路徑或開關時不算 secret
-- 沒有其他訊號的長高熵字串，以及太短、像一般單字的值，只會標 `# ⚠`，不會轉換。預覽（文字與 `--json`）只顯示 `<hidden: 32 characters>`；`--write` 會保留原值，並列出要你自己檢查的是哪幾筆
+A name without `/` gets `agent-loadout/` in front. `secret set` reads only from a pipe, so the value doesn't end up in your shell history or in a command line.
 
-| `--secrets`              | Reference                          | `--write` 時另外               |
-| :----------------------- | :--------------------------------- | :----------------------------- |
-| `keychain`（macOS 預設） | `${keychain:agent-loadout/<name>}` | 把每個值存進 login keychain    |
-| `env`                    | `${env:LOADOUT_<NAME>}`            | 不做事，只列出要 export 的變數 |
-| `keep`                   | 無（保留原值，加 `⚠` 註解）        | –                              |
+### What `import` finds
 
-> **注意**：`--secrets keep` 會把原值照樣印在畫面上、寫進 manifest。只在你確定 manifest 不會給別人看時使用。
+`import` and `capture` look for secrets in MCP servers, hooks and marketplaces, and replace them with references. They look at the value as well as its name:
 
-### 手動新增
+- Known token formats anywhere, such as `sk-…`, `ghp_…` and JWTs
+- Values under a name like `API_KEY`, after a flag like `--api-key`, in `Authorization` headers and in URLs
+- Several secrets in one text, or a secret mixed with variables. The rest of the text stays the same
 
-把 secret pipe 給 `loadout secret set <name>`（沒有 `/` 的名稱會自動加上 `agent-loadout/` 前綴），再把印出的 reference 填進 entry。**它拒絕從終端機讀取**，避免值留在 shell history。`loadout secret check <name>` 讓 agent 確認 reference 能否解析，而不洩漏任何內容。
+A value that only might be a secret is kept, because replacing it could break something. The preview shows it as `<hidden: 32 characters>`, and `--write` lists the items to check.
 
-- Keychain 寫入透過 stdin 傳給 `security -i`，不會出現在命令列，寫完會讀回驗證。
-- `import` 與 `capture` 的文字和 `--json` 輸出都不含已轉換的 secret 值（`--secrets keep` 除外）。偵測靠規則，不保證找出每一種寫法，commit manifest 前還是要自己看過一次。
+**Read the manifest before you commit it.** The rules can miss a secret. A secret is also replaced only in the item that shows it is one: if another item holds the same value, it can stay there as plain text.
 
-> **建議優先用 keychain**：`${env:…}` 必須在執行 `loadout apply` 的 shell 裡 export，從 herdr mod 觸發 apply 時很容易忘記。
+| `--secrets`                      | Reference                          | With `--write`                         |
+| -------------------------------- | ---------------------------------- | -------------------------------------- |
+| `keychain`, the default on macOS | `${keychain:agent-loadout/<name>}` | Stores each value in the keychain      |
+| `env`, the default on Linux      | `${env:LOADOUT_<NAME>}`            | Lists the variables to export          |
+| `keep`                           | None                               | Writes the real values to the manifest |
 
----
+`--secrets keep` also shows the real values on screen. Use it only for a manifest nobody else will see.
 
-## 🛡️ 安全模型 (Safety Model)
+## Safety
 
-| 機制                | 保證                                                                                                                                                                                                                                                    |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **擁有權**          | 只有記錄在 `state.json` 的 unit 才會被取代或移除。目的地上的其他東西都是**衝突**，原封不動；手動改過的已擁有 unit，在仍需要時是衝突，從 manifest 移除後會被**遺忘**（不刪除）                                                                           |
-| **精準修改**        | JSON 整個物件重寫，但只改擁有的 key / 項目；`config.toml` 以 table block 為單位編輯，其他地方的註解與格式保持不變                                                                                                                                       |
-| **樂觀寫入**        | 每個要修改的檔案在寫入前重新讀取。若 `plan` 之後被其他程序改過（執行中的 Claude session 會一直存 `.claude.json`），只比對 plan 讀過或要改的 key：沒變就把修改重放到新內容上；有變就跳過該檔案並指出是哪個 key                                           |
-| **備份與復原**      | 每個被覆寫的檔案都先複製到 `backups/<run>/`，保留檔案權限。`apply`、`toggle`、`release`、`restore` 會寫 `journal.json`，記錄每筆的前後值與擁有權                                                                                                        |
-| **檔案權限**        | 新增的個人設定檔和 manifest 只有你能讀（0600），會 commit 的專案檔案用一般權限。既有檔案的權限不會改；如果要寫入 secret 的檔案別人也讀得到，`plan` 和 `apply` 會提醒並附上 `chmod 600` 指令                                                             |
-| **連結**            | 專案裡的資料夾連到專案的 git repo 外，或專案的設定檔本身是連結時，那一項是 `conflict`，不會寫入。帳號的設定檔是連結時（例如連到 dotfiles）會改連結指到的檔案，連結保留；那個檔案在 git repo 裡就不寫入 secret                                           |
-| **單一寫入者**      | 寫入類指令（`apply`、`toggle`、`release`、`restore`、`adopt`、`capture`、`import --write`、`agent extract --add`）會在 state 旁取得跨程序鎖，herdr mod 與 CLI 不會交錯寫入。鎖被占用時最多等 10 秒，之後 exit 75 並指出持有者；已死程序留下的鎖會被接管 |
-| **Codex hook 信任** | Codex 用陣列 index 記錄 hook 信任（`[hooks.state]`）。loadout 新的 hook group 一律附加在後、改過的就地取代，既有 index 不變；**從不寫入信任狀態**，由 Codex 自己詢問你                                                                                  |
+- **It changes only what it manages.** That is what it put there and what you let it take over, recorded in `state.json`. Anything else in the same place is a conflict and stays as it is. If you edited something it manages, that is a conflict too. If you also removed it from the manifest, loadout forgets it and leaves it there.
+- **Edits are small.** In `config.toml` it rewrites only its own tables, and your comments and formatting elsewhere stay. JSON files are written again as a whole, but only its own keys change.
+- **It checks again before writing.** Claude Code can save `.claude.json` at any moment. If a value that `plan` looked at has changed since, loadout skips that file and names the key.
+- **Files are private.** New personal settings files and manifests are readable only by you. Existing files keep their permissions. If one that would get a secret can be read by others, `plan` shows the `chmod` command to run.
+- **Links can't lead it out of a project.** A folder link that leaves the project's git repo, or a project settings file that is itself a link, is a conflict. In an account, a settings file that is a link, for example to your dotfiles, stays a link, and loadout edits the file it leads to. If that file is in a git repo, no secret is written to it.
+- **One command writes at a time.** A second one waits up to 10 seconds, then exits with 75 and says who holds the lock.
+- **Codex asks about hooks itself.** loadout never marks a hook as trusted. It adds new hooks at the end, so the ones you already trusted keep their place.
 
-### 逐筆復原 (Restore)
+Read someone else's manifest before you apply it. Its hooks and MCP servers are commands that your agents will run. Security problems and what counts as one are in the [security policy](SECURITY.md).
 
-`restore <run>` 從最新的一筆開始反向重放 journal，**只在該位置仍是那次執行寫入的內容時**才復原，之後改過的會回報並保留。跟直接把整個備份檔複製回去不同，這樣能保留檔案裡其他後來的變更。
+### Undo
 
-- 復原 toggle 時，若 manifest 之後沒被改過，也會還原 manifest 那一行。
-- 復原 `apply` 不會動 manifest，所以下次 `apply` 會重做。
-- restore 本身也有 journal，可以再復原。
+`apply`, `toggle`, `release`, `capture` and `restore` record every change. `restore <run>` undoes them starting with the newest, but only where the value is still what that run wrote. Anything you changed later is reported and kept.
 
-### 保留策略 (Retention)
+- Undoing a `toggle`, `release` or `capture` also undoes its edit of the manifest, if you haven't edited the manifest since. Using `--only` leaves the manifest alone.
+- Undoing an `apply` doesn't touch the manifest, so the next `apply` makes the same changes again.
+- A `restore` can be undone too. `adopt` can't.
 
-一次執行（journal + 備份）只要符合**任一**條件就保留：在最新的 `keep` 次之內，**或**比 `max_age_days` 新。每個寫入類指令結束後會自動清理其餘的，並且一定保留剛產生的那次。只會刪除名稱符合 run id 格式的資料夾。
+### How long backups are kept
+
+A run is kept if it is among the newest `keep`, **or** newer than `max_age_days`. Older ones are deleted after each command that writes, but never the one just made.
 
 ```toml
-[backups]          # 預設值
+[backups]          # these are the defaults
 keep = 20
 max_age_days = 30
 ```
 
----
+## Herdr panel
 
-## 🔌 與 Herdr 整合 (Herdr Integration)
+[`herdr-loadout`](https://github.com/andyhung0723/herdr-mods/tree/main/herdr-loadout) shows the same table in [Herdr](https://herdr.dev/), where you turn items on and off with a click. It is optional and uses `loadout status --json` and `toggle`. Your own scripts can read the same JSON: fields are added, but not renamed or removed.
 
-[`herdr-mods`](https://github.com/andyhung0723/herdr-mods) 裡的 [`herdr-loadout`](https://github.com/andyhung0723/herdr-mods/tree/main/herdr-loadout) mod 提供視覺化矩陣（`Ctrl+B L`），透過 `loadout status --json` 讀取狀態、呼叫 `toggle` 切換。`--json` 的輸出格式視為介面：只會新增欄位，不會改名或移除。
+## Known limits
 
----
+- Backups and journals can contain secrets. They are in a folder only you can read, and are cleaned up as described above.
+- If the settings files of two accounts lead to the same file through a link, and both get settings, both are a conflict. Give each account its own file, or put the settings in only one.
+- Restoring a TOML table writes it in loadout's own format. Comments inside that table are only in the full backup.
+- Codex runs hooks only if that account's `config.toml` has `hooks = true` under `[features]`. loadout warns you but doesn't turn it on.
+- TOML tables written with dotted keys at the top of the file, such as `mcp_servers.x.command = …`, are not edited.
 
-## 🧪 開發與測試 (Development)
+Planned next: parts of a settings file as a resource, a `doctor` command, and a package on npm under another name.
+
+## Development
 
 ```bash
-pnpm test         # node --test，執行 test/ 下所有測試
-pnpm typecheck    # tsc（不輸出）
-pnpm format       # prettier --write .
-pnpm smoke:pack   # 打包、用 npm 安裝 tarball，對暫存 HOME 跑一輪
-node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，試的時候照「先在隔離環境試」換掉 HOME
+pnpm typecheck
+pnpm test
+pnpm smoke:pack                  # packs it, installs the package with npm and runs it in a temporary home
+pnpm exec prettier --check .
 ```
 
-- CI（`.github/workflows/ci.yml`）在 macOS 與 Linux 上跑 typecheck、測試、`smoke:pack` 與 `prettier --check`，並用 gitleaks 掃描整段 git 歷史。
-- 測試一律使用 `Sandbox` helper（暫存 HOME），**從不碰真實的 `~/.claude*` / `~/.codex*`**。
-- 架構、模組職責、不變式與「新增工具」的步驟請見 [`AGENTS.md`](AGENTS.md)。
-- 回報問題或送 PR 前先看 [`CONTRIBUTING.md`](CONTRIBUTING.md)。**安全問題請照 [`SECURITY.md`](SECURITY.md) 私下回報**，不要開公開的 issue。
+The tests use a temporary home folder and a fake keychain. Running `node bin/loadout.js` yourself does touch your accounts, unless you replace `HOME` as shown in [Try it without touching your accounts](#try-it-without-touching-your-accounts).
 
----
+GitHub Actions runs the same checks on macOS and Linux on every push to `main` and every PR, and scans the whole git history with gitleaks.
 
-## ⚠️ 已知限制 (Known Limits)
+The architecture and the guarantees a change has to keep are in [AGENTS.md](AGENTS.md). To report a problem or send a change, see [Contributing](CONTRIBUTING.md). Report security problems privately, as described in the [security policy](SECURITY.md).
 
-- 備份與 journal 可能含有已解析的 secret。它們放在 `0700` 的 `~/.local/state/agent-loadout/backups/`（journal 為 `0600`），並依保留策略清理。
-- 兩個 profile 的設定檔連到同一份檔案，而且 manifest 在兩邊都放了設定時，兩邊都是 `conflict`，不會寫入。讓每個 profile 用自己的檔案，或只在其中一個放設定。
-- `restore` TOML table 時會用 loadout 自己的格式重寫該 block；block 內的註解只存在於完整備份檔。`adopt` 沒有 journal，無法用 `restore` 復原。
-- App 管理的項目（例如 Codex 內建的 `computer-use` / `node_repl` MCP servers）會隨 app 更新變動，請改用 `mode = "observe"` 或從 manifest 移除，不要接管。
-- Codex 的 hooks 要在該 profile 的 `config.toml` 設定 `[features] hooks = true` 才會生效。loadout 不會替你打開這個開關，只會在 `plan` / `status` 提出警告。
-- 在 root 用 dotted key 定義的 TOML table（`mcp_servers.x.command = …`）不會被編輯。
+## License
 
----
-
-## 🗺️ Roadmap
-
-| 版本   | 範圍                                                                                                                 |
-| :----- | :------------------------------------------------------------------------------------------------------------------- |
-| v0.1 ✓ | skills、instructions · import / plan / apply / status                                                                |
-| v0.2 ✓ | commands、agents（產生檔案）、hooks / MCP / plugins / marketplaces（擁有的 patch）                                   |
-| v0.3 ✓ | secret references · observe mode · toggle · herdr mod · lock · adopt · agent extract                                 |
-| v0.4 ✓ | Codex 共用層 · rebase 寫入 · journal / restore / history · release · prune · `--only`                                |
-| v0.5 ✓ | manifest include · 專案 target · tool adapter 介面 · npm 打包（`dist/`）· Codex marketplaces · capture · secret 指令 |
-| v0.6 ✓ | `--dry-run` 不寫入 · 密碼偵測與預覽遮蔽 · 個人檔案不進 git · 專案連結檢查 · 錯誤訊息不帶檔案內容                     |
-| next   | settings fragments · `doctor`（感知 managed policy）· 換名稱發布到 npm                                               |
-
----
-
-## 📄 License
-
-[MIT](LICENSE) © 2026 Andy Hung
+[MIT](LICENSE)
