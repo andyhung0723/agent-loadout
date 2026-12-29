@@ -58,25 +58,30 @@ It is used day to day on macOS. On Linux only the automated tests run.
 ```bash
 git clone https://github.com/andyhung0723/agent-loadout.git && cd agent-loadout
 pnpm install
-pnpm add -g "link:$PWD"     # puts `loadout` on your PATH, pointing at this folder
+pnpm add -g "link:$PWD"
 loadout help
 ```
 
-If pnpm has no global folder set up, a link works too: `ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`.
+`pnpm add -g` puts `loadout` on your PATH, pointing at this folder. If pnpm has no global folder set up, a link works too: `ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`.
 
 > [!WARNING]
 > Don't run `npm install agent-loadout` or `npx agent-loadout`. The npm package with that name belongs to someone else. This project is not on npm.
 
 ## First run
 
-Let loadout read the setup you already have. The first `apply` only records it:
+Let loadout read the setup you already have. Run these one at a time and read what each one shows:
 
 ```bash
-loadout import               # preview: a manifest made from every ~/.claude* and ~/.codex* folder
-loadout import --write       # writes the manifest, and on macOS stores the secrets it found in the keychain
-loadout plan                 # should list only "adopt": record it, change nothing
-loadout apply                # from here on, edit the manifest or use toggle
+loadout import
+loadout import --write
+loadout plan
+loadout apply
 ```
+
+1. `import` previews a manifest made from every `~/.claude*` and `~/.codex*` folder.
+2. `import --write` writes it, and on macOS stores the secrets it found in the keychain.
+3. `plan` should list only `adopt`, which means record it and change nothing.
+4. The first `apply` only records it. From here on, edit the manifest or use `toggle`.
 
 On Linux, `import` turns secrets into environment variables and lists the ones to export before you run `plan`. Either way, read the manifest before you commit it, see [What `import` finds](#what-import-finds).
 
@@ -110,18 +115,20 @@ sandbox() {
     --manifest "$SANDBOX/loadout.toml" --state "$SANDBOX/state/state.json"
 }
 
-sandbox plan     # create skill:hello → claude
-sandbox apply    # writes only inside $SANDBOX
+sandbox plan
+sandbox apply
 ```
 
-`LOADOUT_KEYCHAIN_FILE` keeps secrets in that JSON file instead of the system keychain. They are plain text there, so use only made-up ones.
+`plan` shows `create skill:hello → claude`, and `apply` writes only inside `$SANDBOX`. `LOADOUT_KEYCHAIN_FILE` keeps secrets in that JSON file instead of the system keychain. They are plain text there, so use only made-up ones.
 
 ## Update and uninstall
 
 ### Update
 
+In the folder you cloned:
+
 ```bash
-git pull && pnpm install     # in the folder you cloned
+git pull && pnpm install
 loadout plan
 ```
 
@@ -151,11 +158,12 @@ Then delete the folder you cloned.
 
 ```bash
 loadout toggle code-review claude-work on
-loadout toggle skill:code-review codex-work off --no-apply   # edits the manifest only
-loadout apply --only mcp:context7 --only 'hook:*@codex'      # applies these, leaves the rest pending
+loadout toggle skill:code-review codex-work off --no-apply
+loadout apply --only mcp:context7 --only 'hook:*@codex'
 loadout restore latest --only mcp:context7@codex --dry-run
 ```
 
+- **Do part of the work:** `--no-apply` edits only the manifest. `--only` handles just the items you name, see [below](#work-on-part-of-it-with---only).
 - **Restart the session:** skills, MCP servers and hooks load when a session starts, so open a new one in that account after a change.
 - **`toggle` changes one line:** it edits `to` in the manifest and keeps your comments. For example, `["*"]` becomes `["*", "!codex-work"]`, and turning it on again removes the exception. Other edits you haven't applied stay pending.
 - **`--dry-run` never writes:** every command that writes accepts it, except `agent extract` and `secret set`. An option the command doesn't know, or an extra argument, is an error and writes nothing.
@@ -399,9 +407,11 @@ to = ["*"]
 ### Add a secret
 
 ```bash
-pbpaste | loadout secret set context7     # stores it, prints ${keychain:agent-loadout/context7}
-loadout secret check context7             # exits with 0 if it is there, 2 if not. Never prints the value
+pbpaste | loadout secret set context7
+loadout secret check context7
 ```
+
+`secret set` stores the value and prints the reference to put in the manifest, `${keychain:agent-loadout/context7}`. `secret check` exits with 0 if the secret is there and 2 if not, and never prints the value.
 
 A name without `/` gets `agent-loadout/` in front. `secret set` reads only from a pipe, so the value doesn't end up in your shell history or in a command line.
 
@@ -474,11 +484,11 @@ Planned next: parts of a settings file as a resource, a `doctor` command, and a 
 ```bash
 pnpm typecheck
 pnpm test
-pnpm smoke:pack                  # packs it, installs the package with npm and runs it in a temporary home
+pnpm smoke:pack
 pnpm exec prettier --check .
 ```
 
-The tests use a temporary home folder and a fake keychain. Running `node bin/loadout.js` yourself does touch your accounts, unless you replace `HOME` as shown in [Try it without touching your accounts](#try-it-without-touching-your-accounts).
+`pnpm smoke:pack` packs it, installs the package with npm and runs it in a temporary home. The tests use a temporary home folder and a fake keychain. Running `node bin/loadout.js` yourself does touch your accounts, unless you replace `HOME` as shown in [Try it without touching your accounts](#try-it-without-touching-your-accounts).
 
 GitHub Actions runs the same checks on macOS and Linux on every push to `main` and every PR, and scans the whole git history with gitleaks.
 

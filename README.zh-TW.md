@@ -58,25 +58,30 @@ flowchart LR
 ```bash
 git clone https://github.com/andyhung0723/agent-loadout.git && cd agent-loadout
 pnpm install
-pnpm add -g "link:$PWD"     # 把 `loadout` 放進 PATH，指向這個資料夾
+pnpm add -g "link:$PWD"
 loadout help
 ```
 
-pnpm 沒有設定全域資料夾的話，用連結也可以：`ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`。
+`pnpm add -g` 會把 `loadout` 放進 PATH，指向這個資料夾。pnpm 沒有設定全域資料夾的話，用連結也可以：`ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`。
 
 > [!WARNING]
 > 不要執行 `npm install agent-loadout` 或 `npx agent-loadout`。npm 上的同名套件是別人的，這個專案沒有放上 npm。
 
 ## 第一次使用
 
-先讓 loadout 讀你現有的設定。第一次 `apply` 只會記錄，不會改動：
+先讓 loadout 讀你現有的設定。一次跑一行，看過結果再跑下一行：
 
 ```bash
-loadout import               # 預覽：從所有 ~/.claude* 和 ~/.codex* 資料夾產生 manifest
-loadout import --write       # 寫入 manifest，在 macOS 會把找到的 secret 存進 keychain
-loadout plan                 # 應該只列出 "adopt"：只記錄，不改動
-loadout apply                # 之後改 manifest 或用 toggle 就好
+loadout import
+loadout import --write
+loadout plan
+loadout apply
 ```
+
+1. `import` 只是預覽，從所有 `~/.claude*` 和 `~/.codex*` 資料夾產生 manifest。
+2. `import --write` 才會寫入 manifest，在 macOS 會把找到的 secret 存進 keychain。
+3. `plan` 應該只列出 `adopt`，意思是只記錄，不改動。
+4. 第一次 `apply` 只會記錄。之後改 manifest 或用 `toggle` 就好。
 
 在 Linux，`import` 會把 secret 換成環境變數，並列出跑 `plan` 之前要 export 哪些。不管哪一種，commit manifest 之前都要自己看過，見 [`import` 找得到什麼](#import-找得到什麼)。
 
@@ -110,18 +115,20 @@ sandbox() {
     --manifest "$SANDBOX/loadout.toml" --state "$SANDBOX/state/state.json"
 }
 
-sandbox plan     # create skill:hello → claude
-sandbox apply    # 只會寫進 $SANDBOX
+sandbox plan
+sandbox apply
 ```
 
-`LOADOUT_KEYCHAIN_FILE` 讓 secret 改存在那個 JSON 檔，不碰系統的 keychain。值在裡面是明碼，只能放假的。
+`plan` 會顯示 `create skill:hello → claude`，`apply` 只會寫進 `$SANDBOX`。`LOADOUT_KEYCHAIN_FILE` 讓 secret 改存在那個 JSON 檔，不碰系統的 keychain。值在裡面是明碼，只能放假的。
 
 ## 更新與解除安裝
 
 ### 更新
 
+在你 clone 的資料夾裡執行：
+
 ```bash
-git pull && pnpm install     # 在你 clone 的資料夾裡
+git pull && pnpm install
 loadout plan
 ```
 
@@ -151,11 +158,12 @@ loadout plan
 
 ```bash
 loadout toggle code-review claude-work on
-loadout toggle skill:code-review codex-work off --no-apply   # 只改 manifest
-loadout apply --only mcp:context7 --only 'hook:*@codex'      # 只套用這些，其他先不動
+loadout toggle skill:code-review codex-work off --no-apply
+loadout apply --only mcp:context7 --only 'hook:*@codex'
 loadout restore latest --only mcp:context7@codex --dry-run
 ```
 
+- **只做一部分：** `--no-apply` 只改 manifest。`--only` 只處理你指定的項目，見[下面](#用---only-只處理一部分)。
 - **要重開 session：** skill、MCP server 和 hook 都在 session 開始時載入，改完要在那個帳號開新的 session。
 - **`toggle` 只改一行：** 它改的是 manifest 裡的 `to`，註解會留著。例如 `["*"]` 會變成 `["*", "!codex-work"]`，再打開時就把例外拿掉。你改了但還沒套用的其他地方不受影響。
 - **`--dry-run` 不會寫入：** 會寫入的指令都能用，只有 `agent extract` 和 `secret set` 例外。指令不認得的選項和多打的參數會直接報錯，什麼都不寫。
@@ -399,9 +407,11 @@ to = ["*"]
 ### 新增 secret
 
 ```bash
-pbpaste | loadout secret set context7     # 存起來，印出 ${keychain:agent-loadout/context7}
-loadout secret check context7             # 有就是 0，沒有就是 2，不會印出值
+pbpaste | loadout secret set context7
+loadout secret check context7
 ```
+
+`secret set` 會存起來，並印出要寫進 manifest 的引用 `${keychain:agent-loadout/context7}`。`secret check` 的結束碼，有這個 secret 是 0，沒有是 2，不會印出值。
 
 名稱沒有 `/` 的，前面會自動加上 `agent-loadout/`。`secret set` 只從 pipe 讀，值不會留在 shell 的歷史紀錄或指令列。
 
@@ -474,11 +484,11 @@ max_age_days = 30
 ```bash
 pnpm typecheck
 pnpm test
-pnpm smoke:pack                  # 打包後用 npm 安裝，在暫存的家目錄跑一輪
+pnpm smoke:pack
 pnpm exec prettier --check .
 ```
 
-測試用的是暫存的家目錄和假的 keychain。你自己執行 `node bin/loadout.js` 就會動到真的帳號，除非照[先試試看，不動到你的帳號](#先試試看不動到你的帳號)換掉 `HOME`。
+`pnpm smoke:pack` 會打包後用 npm 安裝，在暫存的家目錄跑一輪。測試用的是暫存的家目錄和假的 keychain。你自己執行 `node bin/loadout.js` 就會動到真的帳號，除非照[先試試看，不動到你的帳號](#先試試看不動到你的帳號)換掉 `HOME`。
 
 GitHub Actions 在每次 push 到 `main` 和每個 PR，都會在 macOS 和 Linux 上跑同樣的檢查，並用 gitleaks 掃描整段 git 歷史。
 

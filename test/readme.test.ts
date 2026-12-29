@@ -34,12 +34,16 @@ function firstBlock(text: string, heading: string, language: string): string {
   return block[1]!;
 }
 
-/** Code without its comments, the part that has to be the same in every language. */
-function code(text: string): string[] {
-  return [...text.matchAll(/^ *```(?!mermaid)(\w+)\n([\s\S]*?)^ *```/gm)].map(([, , block]) =>
-    block!.replace(/(^|\s+)# .*$/gm, '').trim(),
-  );
+function blocks(text: string): { language: string; code: string }[] {
+  const fences = text.matchAll(/^ *```(?!mermaid)(\w+)\n([\s\S]*?)^ *```/gm);
+  return [...fences].map(([, language, code]) => ({ language: language!, code: code! }));
 }
+
+/** Settings examples have comments in the language of the README, so only the rest is compared. */
+const comparable = (text: string) =>
+  blocks(text).map(({ language, code }) =>
+    language === 'bash' ? code : code.replace(/(^|\s+)# .*$/gm, '').trim(),
+  );
 
 const kindsOf = (resources: Resource[]) => [...new Set(resources.map(({ kind }) => kind))].sort();
 
@@ -53,7 +57,7 @@ afterEach(() => box.dispose());
 
 test('every README shows the same commands, settings and sections', () => {
   const [english, ...others] = READMES.map(({ text }) => ({
-    code: code(text),
+    code: comparable(text),
     sections: [...text.matchAll(/^#+(?= )/gm)].map(([level]) => level),
   }));
   assert.ok(english!.code.length > 0);
@@ -62,6 +66,13 @@ test('every README shows the same commands, settings and sections', () => {
 
 for (const { file, text, ...headings } of READMES)
   describe(file, () => {
+    // zsh, the default shell on macOS, passes a pasted "# comment" to the command as arguments
+    test('has no comments in its commands', () => {
+      const commands = blocks(text).filter(({ language }) => language === 'bash');
+      assert.ok(commands.length > 0);
+      for (const { code } of commands) assert.doesNotMatch(code, /(^|\s)#\s/m);
+    });
+
     test('has manifest examples that load as they are', () => {
       const main = firstBlock(text, headings.manifest, 'toml');
       const { targets, resources } = parseManifest(main, box.home);
