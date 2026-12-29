@@ -76,7 +76,13 @@ test('hooks that differ only in a secret, or in a plain URL, get names of their 
     ['alpha', 'beta', 'curl', 'curl-2'],
   );
   for (const name of ['curl', 'curl-2']) {
-    const { code, stdout, stderr } = await box.cli('capture', `hook:${name}`, 'claude');
+    const { code, stdout, stderr } = await box.cli(
+      'capture',
+      `hook:${name}`,
+      'claude',
+      '--secrets',
+      'keychain',
+    );
     assert.equal(code, 0, stderr);
     for (const secret of [VALUE, OTHER]) assertAbsent(secret, stdout + stderr, 'capture');
   }
