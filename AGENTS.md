@@ -23,7 +23,7 @@ HOME="$SANDBOX" LOADOUT_KEYCHAIN_FILE="$SANDBOX/keychain.json" node bin/loadout.
 ```
 
 CI (`.github/workflows/ci.yml`) runs typecheck, tests, `smoke:pack` and `prettier --check` on
-macOS and Linux.
+macOS and Linux, and gitleaks over the whole history.
 
 ## Runtime
 
@@ -146,6 +146,9 @@ tool-specific logic can't creep back into the core.
   `.claude`, `.claude-work`, `.codex` targets). Never touch the real `~/.claude*` / `~/.codex*`
   from tests; CLI tests run the binary with `HOME` set to the sandbox, and with
   `LOADOUT_KEYCHAIN_FILE` (a JSON file standing in for the login keychain) when they store secrets.
+- `import` and `capture` default to the keychain on macOS and to `env` on Linux. Tests that need one
+  of them pass `--secrets`, or they fail on the other platform.
+- User-visible changes get a line in `CHANGELOG.md`, marked **Action needed** when users must act.
 - A new command or flag needs an entry in `COMMANDS` (`command-options.ts`): options a command does
   not list are refused, so a misplaced `--dry-run` can never be ignored.
 - Exit codes: 0 ok, 2 blocked (conflict/unresolved), 64 usage, 65 manifest error, 75 locked.

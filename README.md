@@ -37,9 +37,11 @@ pnpm add -g "link:$PWD"     # 把 `loadout` 放進 PATH，指向這個 checkout
 loadout help
 ```
 
-- 更新：`git pull` 即可，指令會直接使用最新原始碼。
+- 更新：`git pull` 後再跑一次 `pnpm install`，指令會直接使用最新原始碼。更新前先看 [CHANGELOG](CHANGELOG.md) 裡標 **Action needed** 的項目。
 - 移除：`pnpm remove -g agent-loadout`。
 - 沒有設定 pnpm global 時，用 symlink 也可以：`ln -s "$PWD/bin/loadout.js" ~/.local/bin/loadout`。
+
+> ⚠️ **不要用 `npm install agent-loadout` 或 `npx agent-loadout`**：npm 上的同名套件是別人的，和這個專案無關。
 
 > **尚未發布到 npm**，但打包流程已就緒。Node 拒絕對 `node_modules` 底下的檔案做 type stripping（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），所以 `prepack` 會把 `src/` 編譯到 `dist/`，bin 在 `node_modules` 底下時改跑 `dist/`。`pnpm smoke:pack`（CI 也會跑）會打包 tarball、用 npm 裝進暫存專案，再對暫存 HOME 跑一輪 `import` → `plan` → `apply` → `status`。
 
@@ -457,9 +459,10 @@ pnpm smoke:pack   # 打包、用 npm 安裝 tarball，對暫存 HOME 跑一輪
 node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，試的時候照「先在隔離環境試」換掉 HOME
 ```
 
-- CI（`.github/workflows/ci.yml`）在 macOS 與 Linux 上跑 typecheck、測試、`smoke:pack` 與 `prettier --check`。
+- CI（`.github/workflows/ci.yml`）在 macOS 與 Linux 上跑 typecheck、測試、`smoke:pack` 與 `prettier --check`，並用 gitleaks 掃描整段 git 歷史。
 - 測試一律使用 `Sandbox` helper（暫存 HOME），**從不碰真實的 `~/.claude*` / `~/.codex*`**。
 - 架構、模組職責、不變式與「新增工具」的步驟請見 [`AGENTS.md`](AGENTS.md)。
+- 回報問題或送 PR 前先看 [`CONTRIBUTING.md`](CONTRIBUTING.md)。**安全問題請照 [`SECURITY.md`](SECURITY.md) 私下回報**，不要開公開的 issue。
 
 ---
 
@@ -482,7 +485,7 @@ node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，�
 | v0.3 ✓ | secret references · observe mode · toggle · herdr mod · lock · adopt · agent extract                                 |
 | v0.4 ✓ | Codex 共用層 · rebase 寫入 · journal / restore / history · release · prune · `--only`                                |
 | v0.5 ✓ | manifest include · 專案 target · tool adapter 介面 · npm 打包（`dist/`）· Codex marketplaces · capture · secret 指令 |
-| next   | settings fragments · `doctor`（感知 managed policy）· 發布到 npm                                                     |
+| next   | settings fragments · `doctor`（感知 managed policy）· 換名稱發布到 npm                                               |
 
 ---
 
