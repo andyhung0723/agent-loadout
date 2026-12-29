@@ -2,7 +2,7 @@
 
 Changes you would notice when using loadout. Before 1.0, any release may change commands, settings or output. Anything you have to act on is marked **Action needed**.
 
-## Unreleased
+## 0.6.0 - 2026-12-29
 
 **Action needed** after updating from 0.5.0:
 
@@ -26,6 +26,10 @@ Fixed:
 - The value of a reference is never written to a settings file that a shared project target commits, even when it comes from another target. `plan` shows it as unresolved. A secret typed into the manifest as plain text is not stopped
 - `loadout <command> --help` shows the help instead of running the command
 - `--only` accepts names that contain `@`, such as `plugin:name@marketplace`. If a selector matches both a full name and a name on one target, it selects both
+
+Known limits:
+
+- `import` and `capture` replace a secret only in the setting that shows it is one. If another setting holds the same value, it can stay there as plain text. Read the manifest before you commit it
 
 ## 0.5.0 - 2026-11-19
 

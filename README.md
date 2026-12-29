@@ -488,6 +488,7 @@ node bin/loadout.js <command>   # 直接跑原始碼；會動到真的帳號，�
 | v0.3 ✓ | secret references · observe mode · toggle · herdr mod · lock · adopt · agent extract                                 |
 | v0.4 ✓ | Codex 共用層 · rebase 寫入 · journal / restore / history · release · prune · `--only`                                |
 | v0.5 ✓ | manifest include · 專案 target · tool adapter 介面 · npm 打包（`dist/`）· Codex marketplaces · capture · secret 指令 |
+| v0.6 ✓ | `--dry-run` 不寫入 · 密碼偵測與預覽遮蔽 · 個人檔案不進 git · 專案連結檢查 · 錯誤訊息不帶檔案內容                     |
 | next   | settings fragments · `doctor`（感知 managed policy）· 換名稱發布到 npm                                               |
 
 ---
